@@ -1,0 +1,279 @@
+--- a/review.ts
++++ b/review.ts
+@@ -1,22 +1,36 @@
+ // A delivery ends the tool round. Only the small background task belongs to the review, not the lead's turn.
+-import { obj, type RequestId } from "@earendil-works/pi-roam/v1";
++import { obj, type RequestId, SessionRequestWrites } from "@earendil-works/pi-roam/v1";
+ import { inputDraft } from "@earendil-works/pi-roam/v1/harness";
+ import {
++	chord,
+ 	defineDoc,
+ 	defineTask,
+ 	RequestSettled,
+ 	raiseAsAgents,
++	SubmissionSettled,
++	UserEntry,
+ 	withRequestInvocation,
+ } from "@earendil-works/pi-roam/v1/worker";
+ import { defineTool } from "@earendil-works/pi-roam/v1/worker/harness";
+-import { Artifact, type Decision, type Offer, Review } from "./contract.ts";
++import { Artifact, type Decision, type Offer, Review, Stalled } from "./contract.ts";
+ import { skiff } from "./plugin.ts";
+ import { Agreement, current, requireSettledTeam, settle, unanswered, version } from "./work.ts";
+ 
+ const done = { status: "terminal", outcome: { status: "completed", result: null } } as const;
+-type Delivery = { offer: Offer; callId: string };
+-type Checkpoint = { phase: "raise"; failures: number } | { phase: "answer"; request: RequestId };
+-
++type Delivery = { offer: Offer; callId: string; retract?: RequestId };
++type Checkpoint =
++	| { phase: "check"; review: RequestId }
++	| { phase: "decision"; review: RequestId; alert: RequestId }
++	| { phase: "raise"; failures: number }
++	| { phase: "answer"; request: RequestId };
++
++function retract(request: RequestId, context: Parameters<typeof raiseAsAgents>[2]) {
++	return chord(async (ctx) => {
++		const worker = ctx.principal;
++		if (worker?.kind !== "worker") throw new Error("missing worker");
++		await (await ctx.get(SessionRequestWrites, { session: worker.session })).withdraw({ request }, ctx);
++	}, context);
++}
+ const author = { kind: "plugin", plugin: skiff.name, name: "Skiff" } as const;
+ 
+ /** The card keeps the real tool call as origin. The task doing the raise owns the retry key and settlement signal. */
+@@ -30,6 +44,7 @@
+ 			const invocation = withRequestInvocation({ taskId, conversationId, callId: input.callId }, context);
+ 			let receipt: Awaited<ReturnType<typeof raiseAsAgents>>;
+ 			try {
++				if (input.retract) await retract(input.retract, context);
+ 				receipt = await raiseAsAgents(
+ 					Review,
+ 					{
+@@ -102,7 +117,7 @@
+ 				const record = await tx.doc(Agreement, conversationId);
+ 				const work = record.work;
+ 				if (work?.state !== "offered" || work.task !== taskId || work.request !== request) return done;
+-				const through = await tx.latestEntryId(conversationId);
++				const through = record.seen ?? (await tx.latestEntryId(conversationId));
+ 				if (!through) throw new Error("Missing objective");
+ 				const next = settle(work, request, decision, through);
+ 				if (decision?.choice === "revise") {
+@@ -112,11 +127,98 @@
+ 						...inputDraft(author, text, []),
+ 						whenBusy: "steer",
+ 						requestId: `skiff:revision:${request}`,
++						notify: { taskId, key: "revision" },
+ 					});
+ 				}
+ 				record.work = next;
++				if (decision?.choice === "revise")
++					return {
++						status: "sleeping",
++						signals: [SubmissionSettled.key("revision")],
++						checkpoint: { phase: "check", review: request },
++					};
+ 				return done;
+ 			}, context);
++		},
++		check: async ({ state, input }, runtime, ctx) => {
++			const { review } = state.checkpoint;
++			const { taskId, conversationId } = runtime;
++			const signal = await runtime.readSignal(SubmissionSettled, "revision", ctx);
++			const record = signal?.kind === "value" ? signal.value : undefined;
++			const work = (await runtime.snapshot(Agreement, conversationId, ctx))?.work;
++			if (
++				!record ||
++				record.type !== "input" ||
++				record.status !== "done" ||
++				work?.state !== "open" ||
++				work.previous?.request !== review ||
++				work.revision === undefined
++			)
++				return runtime.commit(() => done, ctx);
++			const entries = (
++				await runtime.entries({ minEntryId: record.entry, maxEntryId: record.answer }, 100, undefined, ctx)
++			).items;
++			if (!entries.some((e) => e.kind === UserEntry.kind) || entries.some((e) => e.kind === "pi.things.request"))
++				return runtime.commit(() => done, ctx);
++			const { request: alert } = await raiseAsAgents(
++				Stalled,
++				{ input: { review, title: input.offer.title }, why: "The revision is still owed after a reminder." },
++				withRequestInvocation({ taskId, conversationId, callId: input.callId }, ctx),
++			);
++			let stale = false;
++			await runtime.commit(async (tx) => {
++				const doc = await tx.doc(Agreement, conversationId);
++				if (
++					doc.work?.state !== "open" ||
++					doc.work.previous?.request !== review ||
++					doc.work.revision === undefined
++				) {
++					stale = true;
++					return undefined;
++				}
++				doc.work.alert = alert;
++				return {
++					status: "sleeping",
++					signals: [RequestSettled.key(alert)],
++					checkpoint: { phase: "decision", review, alert },
++				};
++			}, ctx);
++			if (stale) {
++				await retract(alert, ctx);
++				await runtime.commit(() => done, ctx);
++			}
++		},
++		decision: async ({ state }, runtime, ctx) => {
++			const { alert, review } = state.checkpoint;
++			const signal = await runtime.readSignal(RequestSettled, alert, ctx);
++			const lead = await runtime.conversation(runtime.conversationId, ctx);
++			await runtime.commit(async (tx) => {
++				const doc = await tx.doc(Agreement, runtime.conversationId);
++				if (
++					!lead ||
++					doc.work?.state !== "open" ||
++					doc.work.previous?.request !== review ||
++					doc.work.revision === undefined ||
++					doc.work.alert !== alert
++				)
++					return done;
++				delete doc.work.alert;
++				if (signal?.kind !== "value" || signal.value.status !== "resolved") return done;
++				const decision = Stalled.answerAt(signal.value.result) as { choice: "continue" | "cancel" };
++				if (decision.choice === "continue")
++					await lead.admit(tx, {
++						...inputDraft(author, `The reviewer says continue the revision.`, []),
++						requestId: `skiff:continue:${alert}`,
++						whenBusy: "steer",
++					});
++				else
++					doc.work = {
++						state: "closed",
++						through: doc.seen ?? (await tx.latestEntryId(runtime.conversationId))!,
++						disposition: "cancel",
++					};
++				return done;
++			}, ctx);
+ 		},
+ 	},
+ 	abort: (_task, runtime, context) =>
+@@ -163,7 +265,7 @@
+ 				check();
+ 				const task = await tx.createTask(
+ 					ReviewTask,
+-					{ callId: api.callId, offer },
++					{ callId: api.callId, offer, ...(work.alert && { retract: work.alert }) },
+ 					{ ownership: { kind: "conversation" }, background: true },
+ 				);
+ 				record.work = { state: "offered", open: work, task, title };
+--- a/contract.ts
++++ b/contract.ts
+@@ -53,3 +53,15 @@
+ });
+ export type Offer = Static<typeof Review.input>;
+ export type Decision = Static<typeof Review.answer>;
++
++export const Stalled = skiff.request("stalled", {
++	version: 1,
++	title: "Unresolved revision",
++	input: obj({ review: str(), title: str() }),
++	answer: obj({ choice: oneOf("continue", "cancel") }),
++	raisedBy: "agents",
++	workerRaise: true,
++	answeredBy: { atLeast: admin },
++	notice: false,
++	describe: ({ title }) => `Still waiting for revision of ${title}`,
++});
+--- a/work.ts
++++ b/work.ts
+@@ -17,12 +17,12 @@
+ 
+ type Objective = { entry: EntryId; text: string };
+ type Previous = { request: RequestId; version: number };
+-type Open = { state: "open"; objective: Objective; previous?: Previous; revision?: string };
++type Open = { state: "open"; objective: Objective; previous?: Previous; revision?: string; alert?: RequestId };
+ type Offered = { state: "offered"; open: Open; task: TaskId; title: string; request?: RequestId };
+ type Closed = { state: "closed"; disposition: "accept" | "cancel"; through: EntryId };
+ export type Work = Open | Offered | Closed;
+ 
+-export const Agreement = defineDoc<{ work?: Work; resumed?: number }>({
++export const Agreement = defineDoc<{ work?: Work; resumed?: number; seen?: EntryId }>({
+ 	kind: skiff.id("agreement"),
+ 	version: 1,
+ 	scope: "conversation",
+--- a/worker.ts
++++ b/worker.ts
+@@ -1,9 +1,10 @@
+ // Install the engineering agreement only where the local setting permits it. Outstanding deliveries survive changes.
+-import { contribute, defineFacet, forbidden, withTicks } from "@earendil-works/pi-roam/v1";
++import { contribute, defineFacet, forbidden, SessionRequests, withTicks } from "@earendil-works/pi-roam/v1";
+ import { inputAuthor } from "@earendil-works/pi-roam/v1/harness";
+ import {
+ 	type AfterToolsDecision,
+ 	type Cursor,
++	chord,
+ 	defineExtension,
+ 	defineTask,
+ 	GenerationTask,
+@@ -111,7 +112,42 @@
+ 					),
+ 					section("skiff_work", async ({ agent, conversationId }, ctx) => {
+ 						if (!agent.tools.some((tool) => tool.name === DELIVER)) return;
+-						return harness.value?.durable.commit(async (tx) => {
++						const durable = harness.value?.durable;
++						if (!durable) return;
++						const prior = (await durable.snapshot(Agreement, conversationId, ctx))?.work;
++						const request =
++							prior?.state === "offered" ? prior.request : prior?.state === "open" ? prior.alert : undefined;
++						if (request) {
++							const status = await chord(
++								async (c) => (await c.get(SessionRequests, { session })).read({ request }, c),
++								withChordHost(host, ctx),
++							);
++							if (status.status === "resolved") {
++								const changes = await durable.watchDoc(Agreement, conversationId, ctx);
++								if (changes)
++									try {
++										const same = () => {
++											const w = changes.value.work;
++											return w?.state === "offered"
++												? w.request === request
++												: w?.state === "open" && w.alert === request;
++										};
++										if (same()) {
++											const updated = Promise.withResolvers<void>();
++											changes.start(async () => {
++												if (!same()) updated.resolve();
++											});
++											await Promise.race([updated.promise, changes.closed]);
++										}
++									} finally {
++										await changes.stop();
++									}
++							}
++						}
++						return durable.commit(async (tx) => {
++							const doc = await tx.doc(Agreement, conversationId);
++							const head = await tx.latestEntryId(conversationId);
++							if (head) doc.seen = head;
+ 							const description = summary(await current(tx, conversationId));
+ 							return (await stopped(tx, conversationId))
+ 								? `${description}\nThe lead was stopped. Wait for a new instruction; do not act on late reports.`
+--- a/server.ts
++++ b/server.ts
+@@ -1,12 +1,12 @@
+ import { bool, defineFacet } from "@earendil-works/pi-roam/v1";
+ import { serveRequestTypes, thingServer } from "@earendil-works/pi-roam/v1/server";
+-import { Review, Skiff } from "./contract.ts";
++import { Review, Skiff, Stalled } from "./contract.ts";
+ import { skiff } from "./plugin.ts";
+ 
+ const Enabled = skiff.thingValue(Skiff, "enabled", { version: 1, schema: bool(), empty: false });
+ 
+ export default defineFacet((host, self) => {
+-	serveRequestTypes(self, [Review]);
++	serveRequestTypes(self, [Review, Stalled]);
+ 	thingServer(host, Skiff, {
+ 		values: [Enabled],
+ 		making: async ({ thing, input }, ctx) => {

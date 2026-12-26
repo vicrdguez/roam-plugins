@@ -1,0 +1,23 @@
+--- /dev/null
++++ b/probe/counterexample.test.ts
+@@ -0,0 +1,20 @@
++import assert from 'node:assert/strict';
++import {it} from 'node:test';
++import {deliver,send,spawn,world} from './world.ts';
++it('counterexample: an FYI wrongly allows delivery in the Opus candidate',async t=>{
++ const w=await world(t,'candidate');
++ w.say('scout',send('main','Which database?',',wait:true'),'Blocked on database choice.');
++ w.say('lead',spawn('scout'),'Started.',...Array(8).fill('Noted.'));
++ await w.person('Assess the design.');await w.quiet();
++ const pending=await w.inbox(); assert.equal(pending.length,1);
++ t.diagnostic(`alert audience: ${pending[0]?.atLeast}`);
++ w.answerWith('scout','Read the note. Still blocked on database choice.');
++ w.answerWith('lead',send('scout','FYI: do not edit CSS.'),...Array(5).fill('Understood.'));
++ await w.person('Remind them of the constraints.');await w.quiet();
++ const active=await w.inbox();t.diagnostic('After unrelated steer: '+JSON.stringify(active.map(r=>r.type)));
++ w.answerWith('lead',deliver('# No database decision yet'),'Refused.');
++ await w.person('What can I review?');await w.quiet();
++ const offers=(await w.inbox()).filter(r=>r.type==='skiff.review');
++ t.diagnostic('Offers with no database decision: '+offers.length);
++ assert.equal(offers.length,1);
++});

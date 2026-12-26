@@ -1,0 +1,402 @@
+--- /dev/null
++++ b/test/digest.test.ts
+@@ -0,0 +1,174 @@
++// Compare unsolicited report payloads with a bounded Code Mode batch and read a selected result after restart.
++import assert from "node:assert/strict";
++import { it } from "node:test";
++import {
++	type Ctx,
++	BACKGROUND_CONTEXT as context,
++	idOf,
++	type PiRoamPrincipal,
++	type SessionId,
++	sessionOf,
++	ThingsList,
++	until,
++	uuidv7,
++	withTicks,
++} from "@earendil-works/pi-roam/v1";
++import { Project } from "@earendil-works/pi-roam/v1/coding";
++import { makeThing, makeWorkspace, Things } from "@earendil-works/pi-roam/v1/server";
++import { AgentConversation, AgentKind, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
++import {
++	callAnswer,
++	ids,
++	owner,
++	TEST_MODEL_PROVIDER,
++	testModelProvider,
++	testServer,
++	within,
++} from "@earendil-works/pi-roam/v1/testing";
++import type { ConversationView } from "@earendil-works/pi-roam/v1/web";
++import { Skiff } from "../contract.ts";
++import { fixture } from "./plugin.ts";
++
++const peers = 6;
++const report = `The index swap still risks downtime.\n\n${"DETAIL!".repeat(570)}-END-`;
++for (const mode of ["async", "batch"])
++	it(`native ${mode} fan-out`, async (t) => {
++		const plugin = await fixture(t);
++		let server = await testServer({ plugins: [plugin, TEST_MODEL_PROVIDER] }, context);
++		t.after(() => server.close(context));
++		const person = await owner(server, context);
++		const by = { kind: "person", person: person.person } as const;
++		const pi = await server.host.root(async (ctx) => (await ctx.get(Things, {})).pi({}, ctx), context);
++		const project = await server.host.root(async (ctx) => {
++			const things = await ctx.get(Things, {});
++			const { workspace } = await makeWorkspace(
++				things,
++				Project,
++				{ workspace: pi, name: "Test project", input: { folder: ids.folder(plugin) }, by },
++				ctx,
++			);
++			await makeThing(things, Skiff, { workspace, name: "Skiff", input: { enabled: true }, by }, ctx);
++			return workspace;
++		}, context);
++		const worker = await testModelProvider(
++			server,
++			{ workspace: pi, by: person, name: "Worker", script: [report] },
++			context,
++		);
++		const code = `
++ const model={provider:${JSON.stringify(worker)},model:"faux-1",thinking:"off"};
++ const tasks=Array.from({length:${peers}},(_,i)=>({name:'shard-'+i,task:'Check shard '+i}));
++ const batch=${mode === "batch"};
++ const results=[];
++ for(let i=0;i<tasks.length;i+=2) {
++ results.push(...await Promise.all(tasks.slice(i,i+2).map(async args=>{
++  const r=await tools.pi__subagents__tools__spawn({...args,model,once:batch});
++  if(!batch) return r.name;
++  if(r.error || typeof r.text!=='string') throw new Error(r.error||'No result');
++  const key='audit/1/'+args.name;
++  store(key,{...args,result:r.text});
++  return {key,preview:r.text.split('\\n',1)[0]};
++ })));
++ }
++ return results;
++ `;
++		const provider = await testModelProvider(
++			server,
++			{
++				workspace: pi,
++				by: person,
++				name: "Lead",
++				script: [
++					callAnswer("codemode", { code }),
++					"Read",
++					...(mode === "batch" ? [callAnswer("codemode", { code: 'return load("audit/1/shard-2");' })] : []),
++					"Done",
++				],
++			},
++			context,
++		);
++		const session = await server.host.root(async (ctx) => {
++			const things = await ctx.get(Things, {});
++			const model = { provider, model: ids.model("faux-1"), thinking: "off" } as const;
++			const { workspace } = await makeWorkspace(
++				things,
++				SessionWorkspace,
++				{ workspace: project, name: "Review test", input: { model }, by },
++				ctx,
++			);
++
++			return sessionOf(workspace);
++		}, context);
++		async function client<T>(use: (ctx: Ctx<PiRoamPrincipal>) => Promise<T>) {
++			return (await server.client(person, context)).root(use, context);
++		}
++		async function send(text: string) {
++			return client(async (ctx) => {
++				const feed = await main(session, ctx);
++				await withTicks(feed, "send")!.submit({ parts: [text], whenBusy: "steer", requestId: uuidv7() }, ctx);
++			});
++		}
++		async function result(stage: number) {
++			return client(async (ctx) => {
++				const feed = withTicks(await main(session, ctx), "read")!;
++				const view = (await until(
++					feed.view,
++					(v) => {
++						const view = v as ConversationView | null;
++						if (!view || view.docs["pi.live"]?.run) return false;
++						const events = view.entries;
++						const msgs = events.flatMap((e) => e.model ?? []);
++						if (msgs.some((m) => m.role === "toolResult" && m.isError)) return true;
++						return (
++							msgs.filter((m) => m.role === "assistant").length >= stage * 2 &&
++							(mode === "batch" || events.filter((e) => e.kind === "pi.harness.input").length >= peers + 1)
++						);
++					},
++					within("agent results", ctx),
++				)) as ConversationView;
++				const msgs = view.entries.flatMap((e) => e.model ?? []);
++				const output = msgs.filter((m) => m.role === "toolResult").at(-1);
++				assert.ok(output && !output.isError, JSON.stringify(output).slice(0, 500));
++				const reports = view.entries.filter(
++					(e) => e.kind === "pi.harness.input" && JSON.stringify(e.model).includes("DETAIL!"),
++				);
++				return {
++					text: output.content.map((p) => (p.type === "text" ? p.text : "")).join(""),
++					reports: reports.length,
++					turns: msgs.filter((m) => m.role === "assistant").length,
++				};
++			});
++		}
++		await send("Run checks");
++		const first = await result(1);
++		console.log(mode, {
++			reports: first.reports,
++			requests: first.turns,
++			firstOutputChars: first.text.length,
++			reportChars: report.length * first.reports,
++			preview: first.text.slice(0, 95),
++		});
++		assert.equal(first.reports, mode === "batch" ? 0 : peers);
++		if (mode === "batch") {
++			assert.equal(first.turns, 2);
++			assert.doesNotMatch(first.text, /DETAIL/);
++			assert.match(first.text, /shard-5/);
++			server = await server.restart(context);
++			await send("Now read the full evidence of shard 2");
++			const second = await result(2);
++			console.log("selected", second.text.slice(0, 140), second.text.length);
++			assert.deepEqual(JSON.parse(second.text.slice(second.text.indexOf("{"))), {
++				name: "shard-2",
++				task: "Check shard 2",
++				result: report,
++			});
++		}
++	});
++
++async function main(session: SessionId, ctx: Ctx<PiRoamPrincipal>) {
++	const things = await ctx.get(ThingsList, { workspace: session, kind: AgentKind.name, from: "" });
++	const [row] = (await until(things.list, (list) => list.rows.length > 0, within("the session's agent", ctx))).rows;
++	const agent = await ctx.get(AgentKind.contract, { workspace: session, thing: idOf(AgentKind, row!)! });
++	const conversation = (await until(agent.main, (key) => key !== null, within("main conversation", ctx)))!;
++	return ctx.get(AgentConversation, { session, conversation });
++}
+--- /dev/null
++++ b/test/stalled.test.ts
+@@ -0,0 +1,222 @@
++// Compare stock and experimental handling of an unattended revision, a delayed settlement and an immediate new objective.
++import assert from "node:assert/strict";
++import { it } from "node:test";
++import {
++	type Ctx,
++	BACKGROUND_CONTEXT as context,
++	idOf,
++	type PiRoamPrincipal,
++	Request,
++	RequestInbox,
++	type SessionId,
++	sessionOf,
++	ThingsList,
++	until,
++	uuidv7,
++	withTicks,
++} from "@earendil-works/pi-roam/v1";
++import { Project } from "@earendil-works/pi-roam/v1/coding";
++import { makeThing, makeWorkspace, Things } from "@earendil-works/pi-roam/v1/server";
++import { AgentConversation, AgentKind, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
++import {
++	callAnswer,
++	ids,
++	owner,
++	TEST_MODEL_PROVIDER,
++	testModelProvider,
++	testServer,
++	within,
++} from "@earendil-works/pi-roam/v1/testing";
++import type { ConversationView } from "@earendil-works/pi-roam/v1/web";
++import { Review, Skiff } from "../contract.ts";
++import { fixture } from "./plugin.ts";
++
++const offer = (markdown: string) => callAnswer("skiff_deliver", { title: "Decision", markdown });
++
++for (const mode of process.env.BASELINE ? ["miss", "deliver"] : ["miss", "deliver", "late", "cancel", "cold"])
++	it(`revision: ${mode}`, async (t) => {
++		const plugin = await fixture(t);
++		let server = await testServer({ plugins: [plugin, TEST_MODEL_PROVIDER] }, context);
++		t.after(() => server.close(context));
++		const person = await owner(server, context);
++		const by = { kind: "person", person: person.person } as const;
++		const pi = await server.host.root(async (ctx) => (await ctx.get(Things, {})).pi({}, ctx), context);
++		const project = await server.host.root(async (ctx) => {
++			const things = await ctx.get(Things, {});
++			const { workspace } = await makeWorkspace(
++				things,
++				Project,
++				{ workspace: pi, name: "Test project", input: { folder: ids.folder(plugin) }, by },
++				ctx,
++			);
++			await makeThing(things, Skiff, { workspace, name: "Skiff", input: { enabled: true }, by }, ctx);
++			return workspace;
++		}, context);
++		const provider = await testModelProvider(
++			server,
++			{
++				workspace: pi,
++				by: person,
++				script: [
++					offer("# First"),
++					mode === "cold" ? offer("# B") : "Forgot the revision",
++					mode === "deliver" ? offer("# New") : "Still no revision",
++					offer("# Replacement"),
++					"Not needed",
++				],
++			},
++			context,
++		);
++		const session = await server.host.root(async (ctx) => {
++			const things = await ctx.get(Things, {});
++			const model = { provider, model: ids.model("faux-1"), thinking: "off" } as const;
++			const { workspace } = await makeWorkspace(
++				things,
++				SessionWorkspace,
++				{ workspace: project, name: "Review test", input: { model }, by },
++				ctx,
++			);
++
++			return sessionOf(workspace);
++		}, context);
++		async function client<T>(use: (ctx: Ctx<PiRoamPrincipal>) => Promise<T>) {
++			return (await server.client(person, context)).root(use, context);
++		}
++		async function send(text: string) {
++			return client(async (ctx) => {
++				const feed = await main(session, ctx);
++				await withTicks(feed, "send")!.submit({ parts: [text], whenBusy: "steer", requestId: uuidv7() }, ctx);
++			});
++		}
++		async function idle(answers: number) {
++			return client(async (ctx) => {
++				const feed = withTicks(await main(session, ctx), "read")!;
++				const view = (await until(
++					feed.view,
++					(value) => {
++						const view = value as ConversationView | null;
++						return (
++							!!view &&
++							!view.docs["pi.live"]?.run &&
++							view.entries.filter((e) => e.kind === "pi.assistant").length >= answers
++						);
++					},
++					within(`answer ${answers}`, ctx),
++				)) as ConversationView;
++				const errors = view.entries.flatMap(
++					(e) => e.model?.filter((m) => m.role === "toolResult" && m.isError) ?? [],
++				);
++				assert.deepEqual(errors, []);
++				assert.equal(view.entries.filter((e) => e.kind === "pi.assistant").length, answers);
++				return view;
++			});
++		}
++		async function pending() {
++			return client(async (ctx) => {
++				const inbox = await ctx.get(RequestInbox, {});
++				const watching = await inbox.revision.watch(ctx);
++				try {
++					for (;;) {
++						const revision = inbox.revision.value;
++						const { rows } = await inbox.actionablePage({ limit: 10 }, ctx);
++						if (rows[0]) {
++							assert.equal(rows.length, 1);
++
++							return rows[0];
++						}
++						await until(inbox.revision, (next) => next !== revision, within("the review", ctx));
++					}
++				} finally {
++					await watching.stop();
++				}
++			});
++		}
++		await send("Propose a design.");
++		await idle(1);
++		const first = await pending();
++		if (mode === "cold") {
++			server = await server.restart(context);
++			await client(async (ctx) =>
++				(await ctx.get(Request, { request: first.request })).answer!({ answer: { choice: "cancel" } }, ctx),
++			);
++			await send("A different objective");
++			await idle(2);
++			const next = await pending();
++			assert.deepEqual(next.input, { title: "Decision", markdown: "# B", version: 1 });
++			return;
++		}
++		await client(async (ctx) =>
++			(await ctx.get(Request, { request: first.request })).answer!(
++				{ answer: { choice: "revise", notes: "support PostgreSQL 15" } },
++				ctx,
++			),
++		);
++		const view = await idle(3);
++		const reminders = view.entries.filter((e) => e.kind === "pi.user");
++		assert.equal(reminders.length, 1);
++		const count = () => client(async (ctx) => (await ctx.get(RequestInbox, {})).count({}, ctx));
++		if (mode === "deliver") {
++			const fresh = await pending();
++			assert.equal(fresh.type, Review.name);
++			assert.equal(await count(), 1);
++			console.log("normal replacement", fresh.input);
++			return;
++		}
++		if (process.env.BASELINE) {
++			server = await server.restart(context);
++			await idle(3);
++			assert.equal(await count(), 0);
++			console.log("two misses after restart: 0 actionable");
++			return;
++		}
++		const missed = await pending();
++		console.log("missed revision", missed.type, missed.input, missed.atLeast);
++		assert.equal(missed.type, "skiff.stalled");
++		assert.equal(missed.atLeast, "admin");
++		server = await server.restart(context);
++		assert.equal((await pending()).request, missed.request);
++		await idle(3);
++		const answer = () =>
++			client(async (ctx) =>
++				(await ctx.get(Request, { request: missed.request })).answer!({ answer: { choice: "continue" } }, ctx),
++			);
++		if (mode === "cancel") {
++			await client(async (ctx) =>
++				(await ctx.get(Request, { request: missed.request })).answer!({ answer: { choice: "cancel" } }, ctx),
++			);
++			await send("New objective");
++			await idle(4);
++			const next = await pending();
++			assert.deepEqual(next.input, { title: "Decision", markdown: "# Replacement", version: 1 });
++			return;
++		}
++		if (mode === "late") {
++			await send("Offer a different layout.");
++			await idle(4);
++			const successor = await pending();
++			assert.equal(successor.type, Review.name);
++			await assert.rejects(answer());
++			server = await server.restart(context);
++			await idle(4);
++		} else {
++			await answer();
++			await idle(4);
++		}
++		const next = await pending();
++		console.log("after", mode, next.type, next.input);
++		assert.equal(next.type, Review.name);
++		assert.deepEqual(next.input, {
++			title: "Decision",
++			markdown: "# Replacement",
++			version: 2,
++			previous: first.request,
++		});
++	});
++
++async function main(session: SessionId, ctx: Ctx<PiRoamPrincipal>) {
++	const things = await ctx.get(ThingsList, { workspace: session, kind: AgentKind.name, from: "" });
++	const [row] = (await until(things.list, (list) => list.rows.length > 0, within("the session's agent", ctx))).rows;
++	const agent = await ctx.get(AgentKind.contract, { workspace: session, thing: idOf(AgentKind, row!)! });
++	const conversation = (await until(agent.main, (key) => key !== null, within("main conversation", ctx)))!;
++	return ctx.get(AgentConversation, { session, conversation });
++}

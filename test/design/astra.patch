@@ -1,0 +1,487 @@
+--- /dev/null
++++ b/test/peer.probe.ts
+@@ -0,0 +1,374 @@
++import assert from "node:assert/strict";
++import { readFile, writeFile } from "node:fs/promises";
++import { it, type TestContext } from "node:test";
++import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/pi-roam/v1";
++import { conversationKey, inputAuthor } from "@earendil-works/pi-roam/v1/harness";
++import { makeThing, Things } from "@earendil-works/pi-roam/v1/server";
++import { builtInPlugin, owner, TEST_MODEL_PROVIDER, testHarness, testServer } from "@earendil-works/pi-roam/v1/testing";
++import {
++	fauxToolCall,
++	InboxDoc,
++	ROOT_CONVERSATION_ID,
++	fauxAssistantMessage as say,
++} from "@earendil-works/pi-roam/v1/worker";
++import { stopConversation } from "@earendil-works/pi-roam/v1/worker/sessions";
++import { Skiff } from "../contract.ts";
++import { fixture } from "./plugin.ts";
++
++const call = (name: string, args: Record<string, string>) => say([fauxToolCall(name, args)], { stopReason: "toolUse" });
++const script = (code: string) => call("codemode", { code });
++const peers = "tools.pi__subagents__tools__";
++const spawn = () => script(`return await ${peers}spawn({name:'peer', task:'Which version supports C?',tools:[]})`);
++const ask = () => script(`return await ${peers}send({to:'main',message:'Which OS?'})`);
++const send = (msg: string) => script(`return await ${peers}send({to:'peer',message:${JSON.stringify(msg)}})`);
++const offer = () => call("skiff_deliver", { title: "Decision", markdown: "Version 2" });
++const request = JSON.stringify({ needsReply: "Which OS?" });
++const done = () => Promise.withResolvers<void>();
++
++// A/B on pristine vs instrumented COPIES of this checkout. No changes to the real worker or SDK.
++async function treatment(plugin: string, checkQueue: boolean) {
++	await writeFile(
++		`${plugin}/projection.ts`,
++		(await readFile(new URL("projection.ts", import.meta.url), "utf8"))
++			.replaceAll("../guard.ts", "./guard.ts")
++			.replaceAll("../work.ts", "./work.ts"),
++	);
++	async function patch(file: string, needle: string, replacement: string) {
++		const path = `${plugin}/${file}.ts`;
++		const src = await readFile(path, "utf8");
++		assert.ok(src.includes(needle));
++		await writeFile(
++			path,
++			`import { ${file === "worker" ? "peerSummary, reminder" : "projection, unread"} } from './projection.ts';\n` +
++				src
++					.replace(needle, replacement)
++					.replace(
++						"hooks: [boundary, commitments, stopAtReview]",
++						"hooks: [boundary, commitments, reminder(activeHarness), stopAtReview]",
++					),
++		);
++	}
++	await patch(
++		"worker",
++		"const description = summary(await current(tx, conversationId));",
++		`const work = await current(tx, conversationId);
++ const description = summary(work)+(work?.state==='open'?await peerSummary(tx,conversationId,work.objective.entry):'');`,
++	);
++	await patch(
++		"review",
++		"await requireSettledTeam(tx, api.conversationId);",
++		`await requireSettledTeam(tx, api.conversationId);
++ ${checkQueue ? `if(await unread(tx,api.conversationId))throw new Error('Unread input: consider it before offering.');` : ""}
++ const {owed}=await projection(tx,api.conversationId,work.objective.entry);
++ if(owed.length)throw new Error('Reply owed: '+JSON.stringify(owed));`,
++	);
++}
++async function setup(t: TestContext, change = false, checkQueue = true) {
++	const plugin = await fixture(t);
++	if (change) await treatment(plugin, checkQueue);
++	const server = await testServer({ plugins: [plugin, TEST_MODEL_PROVIDER] }, ctx);
++	const h = await testHarness(
++		server,
++		{ plugins: [plugin, builtInPlugin("subagents"), builtInPlugin("context")], settings: "agent thing" },
++		ctx,
++	);
++	t.after(async () => {
++		try {
++			await h.close(ctx);
++		} finally {
++			await server.close(ctx);
++		}
++	});
++	const { person } = await owner(server, ctx);
++	const { thing } = await server.host.root(
++		async (c) =>
++			makeThing(
++				await c.get(Things, {}),
++				Skiff,
++				{ workspace: h.workspace, name: "Skiff", input: { enabled: true }, by: { kind: "person", person } },
++				c,
++			),
++		ctx,
++	);
++	await h.held(thing, (item) => item.granted.has("use"), ctx);
++	const root = async () => (await h.harness(ctx)).durable.root(ctx);
++	const history = async () => (await (await root()).entries({ order: "ascending" }, 100, undefined, ctx)).items;
++	const lastTool = async () =>
++		(await history()).flatMap((e) => e.model?.flatMap((m) => (m.role === "toolResult" ? [m] : [])) ?? []).at(-1)!;
++	const reports = async () => (await history()).filter((e) => inputAuthor(e)?.kind === "subagent");
++	const idle = async (signal: ReturnType<typeof done>) => {
++		await signal.promise;
++		await (await root()).waitForIdle(ctx);
++	};
++	const prompt = () => h.sections().get("skiff_work") ?? "";
++	return { h, root, history, lastTool, reports, idle, prompt };
++}
++
++it("baseline: asynchronous question then idle peer; no answer required by current guard", async (t) => {
++	const { h, idle, history, reports, lastTool } = await setup(t);
++	const pause = done(),
++		afterQuestion = done(),
++		sawQuestion = done(),
++		sawReport = done();
++	let main: string | undefined;
++	let lead = 0,
++		peer = 0;
++	h.respond(
++		Array.from({ length: 8 }, () => async (_, o) => {
++			main ??= o!.sessionId;
++			if (o!.sessionId === main) {
++				lead++;
++				if (lead === 1) return spawn();
++				if (lead === 3) sawQuestion.resolve();
++				if (lead === 4) {
++					sawReport.resolve();
++					return offer();
++				}
++				return say("Waiting.");
++			}
++			peer++;
++			if (peer === 1) {
++				await pause.promise;
++				return ask();
++			}
++			await afterQuestion.promise;
++			return say("Blocked.");
++		}),
++	);
++	await h.ask("Consult a peer.", ctx);
++	pause.resolve();
++	await idle(sawQuestion);
++	afterQuestion.resolve();
++	await idle(sawReport);
++	const [result] = await reports();
++	assert.equal((await history()).filter((e) => inputAuthor(e)?.kind === "conversation").length, 1);
++	assert.equal((inputAuthor(result) as { outcome: string }).outcome, "answered");
++	assert.match(JSON.stringify((await lastTool()).content), /Queued v1/);
++	assert.deepEqual(h.errors, []);
++	t.diagnostic(`requests lead=${lead}, peer=${peer}; question + 'answered' report; offer queued`);
++});
++
++for (const change of [false, true])
++	it(`${change ? "projection" : "stock"}: terminal question arrives after Stop, survives restart?`, async (t) => {
++		const { h, root, reports, idle, prompt, lastTool } = await setup(t, change);
++		const pause = done(),
++			working = done(),
++			late = done();
++		let main: string | undefined;
++		let lead = 0,
++			peer = 0;
++		h.respond(
++			Array.from({ length: 6 }, () => async (_, o) => {
++				main ??= o!.sessionId;
++				if (o!.sessionId !== main) {
++					peer++;
++					await pause.promise;
++					return say(request);
++				}
++				lead++;
++				if (lead === 1) return spawn();
++				if (lead === 2) {
++					working.resolve();
++					await new Promise<void>((r) => o!.signal!.addEventListener("abort", () => r(), { once: true }));
++					return say("Interrupted");
++				}
++				late.resolve();
++				return script('return "should not run";');
++			}),
++		);
++		const started = h.ask("Consult a peer.", ctx);
++		await working.promise;
++		await stopConversation(await h.harness(ctx), conversationKey(ROOT_CONVERSATION_ID), ctx);
++		assert.equal((await started).status, "unanswered");
++		pause.resolve();
++		await idle(late);
++		assert.equal(lead, 3);
++		assert.match(JSON.stringify((await lastTool()).content), /stopped/);
++		assert.match(prompt(), /lead was stopped/);
++		const [report] = await reports();
++		const q = report!.id;
++		// Drop the active context as well as process memory.
++		await h.restart(ctx);
++		await (await root()).reset("Resume the assessment.", ctx);
++		h.respond([offer(), say("Still waiting.")]);
++		await h.ask("Continue and offer.", ctx);
++		const first = JSON.stringify((await lastTool()).content);
++		t.diagnostic(`lead=${lead}, peer=${peer} through late wake; #${q} after restart+reset: ${first}`);
++		if (!change) {
++			assert.match(first, /Queued v1/);
++			return;
++		}
++		assert.match(first, /Reply owed/);
++		assert.ok(prompt().includes("Which OS?"));
++		// Arbitrary steer to the actual peer followed by an answer must not discharge the parked question.
++		async function exchange(message: string, answer: string) {
++			const replied = done(),
++				release = done();
++			let leadId: string | undefined,
++				n = 0;
++			h.respond(
++				Array.from({ length: 5 }, () => async (input, o) => {
++					leadId ??= o!.sessionId;
++					if (o!.sessionId !== leadId) {
++						assert.ok(JSON.stringify(input.messages).includes(message));
++						await release.promise;
++						return say(answer);
++					}
++					if (++n === 1) return send(message);
++					if (n === 3) replied.resolve();
++					return say("Acknowledged.");
++				}),
++			);
++			await h.ask("Contact the same peer.", ctx);
++			release.resolve();
++			await idle(replied);
++		}
++		await exchange("New evidence from C", "Evidence one: project Z7");
++		assert.ok(prompt().includes("Which OS?"));
++		const earlier = (await reports()).at(-1)!.id;
++		await exchange(`re #${q}: Linux`, "Evidence two: version 2");
++		assert.ok(prompt().includes('"owed":[]'), prompt());
++		assert.ok(prompt().includes(`"entry":${earlier}`));
++		await (await root()).reset("Verify the earlier evidence.", ctx);
++		h.respond([
++			script(
++				`return {latest:await ${peers}answer({name:'peer'}), prior:await tools.pi__context__tools__read({mode:'items',entries:[${earlier}]})};`,
++			),
++			say("Verified."),
++		]);
++		await h.ask("Recall evidence.", ctx);
++		const evidence = h.results().at(-1)!.text;
++		assert.match(evidence, /Evidence one: project Z7/);
++		assert.match(evidence, /Evidence two: version 2/);
++		assert.match(evidence, /subagent peer/);
++		h.respond([offer()]);
++		await h.ask("Offer it.", ctx);
++		assert.match(JSON.stringify((await lastTool()).content), /Queued v1/);
++		assert.deepEqual(h.errors, []);
++		t.diagnostic(
++			`non-reply kept debt, addressed reply cleared it; old #${earlier} and latest report recovered; offer queued`,
++		);
++	});
++
++for (const checkQueue of [false, true])
++	it(`report queued BEFORE offer; checkQueue=${checkQueue}`, async (t) => {
++		const { h, root, history } = await setup(t, true, checkQueue);
++		const working = done(),
++			leadFree = done();
++		let lead = 0,
++			main: string | undefined;
++		h.respond(
++			Array.from({ length: 6 }, () => async (_, o) => {
++				main ??= o!.sessionId;
++				if (o!.sessionId !== main) {
++					await working.promise;
++					return say(request);
++				}
++				lead++;
++				if (lead === 1) return spawn();
++				if (lead === 2) {
++					working.resolve();
++					await leadFree.promise;
++					return offer();
++				}
++				return say("Saw report.");
++			}),
++		);
++		const started = h.ask("Consult and offer.", ctx);
++		await working.promise;
++		const conv = await root();
++		for (;;) {
++			if (
++				await conv.commit(
++					async (tx) =>
++						(await tx.doc(InboxDoc, ROOT_CONVERSATION_ID)).items.some(
++							(i) => i.mode !== "write" && inputAuthor(i.entry)?.kind === "subagent",
++						),
++					ctx,
++				)
++			)
++				break;
++			await new Promise((r) => setTimeout(r, 5));
++		}
++		leadFree.resolve();
++		await started;
++		await conv.waitForIdle(ctx);
++		const entries = await history();
++		const delivery = entries.find((e) =>
++			e.model?.some((m) => m.role === "toolResult" && m.toolName === "skiff_deliver"),
++		)!;
++		const report = entries.find((e) => inputAuthor(e)?.kind === "subagent")!;
++		t.diagnostic(`result #${delivery.id}, report #${report.id}; ${JSON.stringify(delivery.model).slice(0, 210)}`);
++		assert.match(JSON.stringify(delivery.model), checkQueue ? /Unread input/ : /Queued v1/);
++	});
++
++for (const wait of [false, true])
++	it(`four 4KiB reports with wait=${wait}`, async (t) => {
++		const { h, idle, reports } = await setup(t);
++		const gate = Array.from({ length: 4 }, done),
++			seen = Array.from({ length: 4 }, done);
++		let lead = 0,
++			peer = 0,
++			main: string | undefined;
++		const payload = "D".repeat(4096);
++		const fan = script(
++			`return await Promise.all([0,1,2,3].map(async i=>{const r=await ${peers}spawn({name:'p'+i, task:'Evaluate C',tools:[],wait:${wait}});return r.text?.slice(0,80)??r.name;}))`,
++		);
++		h.respond(
++			Array.from({ length: 12 }, () => async (_, o) => {
++				main ??= o!.sessionId;
++				if (o!.sessionId !== main) {
++					const n = peer++;
++					if (!wait) await gate[n]!.promise;
++					return say(payload);
++				}
++				lead++;
++				if (lead === 1) return fan;
++				if (lead > 2) seen[lead - 3]!.resolve();
++				return say("Noted.");
++			}),
++		);
++		await h.ask("Get four evaluations.", ctx);
++		if (!wait)
++			for (let i = 0; i < 4; i++) {
++				gate[i]!.resolve();
++				await idle(seen[i]!);
++			}
++		const bodies = JSON.stringify(await reports()) + JSON.stringify(h.results());
++		const size = Array.from(bodies.matchAll(/D{10,}/g)).reduce((a, m) => a + m[0].length, 0);
++		t.diagnostic(
++			`lead requests=${lead}, peer requests=${peer}, reports=${(await reports()).length}, payload chars=${size}`,
++		);
++		assert.equal(size, wait ? 320 : 16384);
++		assert.equal(lead, wait ? 2 : 6);
++		assert.equal(peer, 4);
++		assert.deepEqual(h.errors, []);
++	});
++
++it("an unattended terminal blocker earns one reminder; a later note earns none", async (t) => {
++	const { h, idle, history } = await setup(t, true);
++	for (const report of [request, "Note only."]) {
++		let main: string | undefined,
++			lead = 0;
++		const gate = done(),
++			saw = done();
++		h.respond(
++			Array.from({ length: 7 }, () => async (_, o) => {
++				main ??= o!.sessionId;
++				if (o!.sessionId !== main) {
++					await gate.promise;
++					return say(report);
++				}
++				if (++lead === 1) return report === request ? spawn() : send("Any other findings?");
++				if (lead === 3) saw.resolve();
++				return say("Nothing else.");
++			}),
++		);
++		await h.ask("Ask the peer.", ctx);
++		gate.resolve();
++		await idle(saw);
++		t.diagnostic(`${report}: ${lead - 2} lead request(s) after report`);
++		assert.equal(lead, report === request ? 4 : 3);
++	}
++	assert.equal((await history()).filter((e) => e.kind === "pi.user").length, 1);
++});
+--- /dev/null
++++ b/test/projection.ts
+@@ -0,0 +1,107 @@
++// Probe, copied into the treatment fixture only. Reconstruct from native messages; no parallel state.
++import { conversationId, inputAuthor, saidParts } from "@earendil-works/pi-roam/v1/harness";
++import {
++	type ConversationId,
++	type Cursor,
++	type EntryId,
++	type EntryRecord,
++	GenerationTask,
++	type Harness,
++	hook,
++	InboxDoc,
++	LiveDoc,
++	type Tx,
++	UserEntry,
++} from "@earendil-works/pi-roam/v1/worker";
++import { stopped } from "../guard.ts";
++import { Agreement } from "../work.ts";
++
++async function* since(tx: Tx, id: ConversationId, since: EntryId) {
++	let cursor: Cursor | undefined;
++	do {
++		const page = await tx.scanEntries({ conversationId: id, minEntryId: since, order: "ascending" }, 64, cursor);
++		for (const e of page.items) if (e.conversationId === id) yield e;
++		cursor = page.next;
++	} while (cursor);
++}
++function text(entry: EntryRecord) {
++	const m = entry.model?.[0];
++	if (m?.role !== "user" || typeof m.content === "string") return "";
++	return saidParts(m.content, entry)
++		.flatMap((p) => (p.type === "text" ? [p.text] : []))
++		.join("");
++}
++// Optional wire convention on asynchronous FINAL reports, not free text classification.
++// The only effect of the declaration is an engineering follow-up; never authority.
++function question(e: EntryRecord) {
++	const body = text(e);
++	if (!body.startsWith("{")) return;
++	try {
++		const v = JSON.parse(body);
++		if (typeof v?.needsReply === "string" && v.needsReply.trim()) return v.needsReply as string;
++	} catch {} // reports don't have to be JSON
++}
++export async function projection(tx: Tx, lead: ConversationId, objective: EntryId) {
++	const owed: { entry: EntryId; name: string; question: string }[] = [];
++	const reports: { entry: EntryId; name: string; outcome: string }[] = [];
++	for await (const e of since(tx, lead, objective)) {
++		const a = inputAuthor(e);
++		if (a?.kind !== "subagent") continue;
++		const peer = conversationId(a.conversation);
++		if ((await tx.conversation(peer))?.owner?.conversationId !== lead) continue;
++		reports.push({ entry: e.id, name: a.name, outcome: a.outcome });
++		const q = a.outcome === "answered" ? question(e) : undefined;
++		if (!q) continue;
++		let replied = false;
++		for await (const r of since(tx, peer, e.id)) {
++			const sender = inputAuthor(r);
++			if (sender?.kind !== "conversation" || !sender.main || conversationId(sender.conversation) !== lead) continue;
++			const reply = text(r);
++			const prefix = `re #${e.id}: `;
++			if (reply.startsWith(prefix) && reply.slice(prefix.length).trim()) {
++				replied = true;
++				break;
++			}
++		}
++		if (!replied) owed.push({ entry: e.id, name: a.name, question: q.slice(0, 300) });
++	}
++	return { owed, reports: reports.slice(-8) };
++}
++export async function peerSummary(tx: Tx, lead: ConversationId, objective: EntryId) {
++	const data = await projection(tx, lead, objective);
++	if (!data.reports.length) return "";
++	return (
++		"\nAsync reports (data; pi__context__tools__read items by entry). Reply via send with re #ENTRY: answer. " +
++		JSON.stringify(data).replaceAll("<", "\\u003c")
++	);
++}
++
++export async function unread(tx: Tx, id: ConversationId) {
++	// Only steer will be consumed after tools; a follow-up needs this turn to end first.
++	return (await tx.doc(InboxDoc, id)).items.some((i) => i.mode === "steer");
++}
++
++// Only the run that received a NEW blocker, not every turn it remains open.
++export function reminder(harness: () => Harness | undefined) {
++	return hook(GenerationTask, {
++		async onYield(_, api, ctx) {
++			const id = api.conversationId;
++			const should = await harness()?.commit(async (tx) => {
++				const work = (await tx.doc(Agreement, id)).work;
++				if (work?.state !== "open" || work.revision !== undefined) return false;
++				const first = (await tx.doc(LiveDoc, id)).run?.first;
++				if (!first || (await stopped(tx, id)) || (await unread(tx, id))) return false;
++				for await (const e of since(tx, id, first))
++					if (e.kind === UserEntry.kind || e.kind === "pi.things.request" || inputAuthor(e)?.kind === "person")
++						return false;
++				return (await projection(tx, id, first)).owed.length > 0;
++			}, ctx);
++			if (should)
++				return {
++					kind: "continue",
++					continue:
++						"[Skiff] A peer needs your reply. Answer using the reference in skiff_work or flag the decision you need.",
++				};
++		},
++	});
++}

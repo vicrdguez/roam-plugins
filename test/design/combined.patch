@@ -1,0 +1,478 @@
+--- a/guard.ts
++++ b/guard.ts
+@@ -2,7 +2,6 @@
+ import {
+ 	agentTool,
+ 	type Context,
+-	type JsonObject,
+ 	type RequestId,
+ 	type SessionId,
+ 	SessionRequests,
+@@ -22,7 +21,6 @@
+ import type { HarnessEffects } from "@earendil-works/pi-roam/v1/worker/harness";
+ import { StopsDoc } from "@earendil-works/pi-roam/v1/worker/sessions";
+ import { Review } from "./contract.ts";
+-import { asks, SEND } from "./owed.ts";
+ import { skiff } from "./plugin.ts";
+ import { ReviewTask } from "./review.ts";
+ import { Agreement } from "./work.ts";
+@@ -56,19 +54,6 @@
+ 				return {
+ 					block: "The lead was stopped, or this objective is under review or closed. Do not continue the work. Wait for the reviewer or a new objective.",
+ 				};
+-			// Roam refuses `wait` on a message to main. Here it says "I can't finish without the answer": the message goes
+-			// out as always, and the peer is on record as waiting. A message without it is a note and owes nothing.
+-			if (call.name === SEND && call.arguments.to === "main" && call.arguments.wait === true) {
+-				const { wait: _, ...sent } = call.arguments;
+-				const block = await harness()?.commit(
+-					async (tx) =>
+-						(await tx.conversation(api.conversationId))?.owner
+-							? asks(tx, api.conversationId, String(sent.message))
+-							: undefined,
+-					ctx,
+-				);
+-				return block ? { block } : { arguments: sent as JsonObject };
+-			}
+ 			return undefined;
+ 		},
+ 	});
+--- a/guidance.ts
++++ b/guidance.ts
+@@ -109,7 +109,7 @@
+ 
+ Resolve ordinary engineering uncertainty through inspection and experiment. Seek the owner's input when authority, product judgment or significant cost makes it necessary. Ask for one consolidated decision and recommend an answer. Use pi__things__workspace__ask for a nonblocking question. The receipt is not the answer. In a shared session, other participants may answer. Do not treat the reply as a grant of authority from an admin. Continue work that does not depend on it.
+ 
+-Delegate through Pi Roam's subagents (api("pi__subagents__tools")). Give the objective, constraints, established decisions, scope to act and expected evidence. A fresh subagent needs that context in its assignment. Use send for follow-ups; the subagent keeps its context. A subagent that asks you something and ends its turn has reported a question, not a result: reply with send, or archive it if you no longer need the answer. Unless you asked to wait, reports arrive as messages. Do not poll. For a bounded batch of parallel questions, spawn with once in one script, store the full answers and return only their conclusions. You hear from nobody until that script ends, so let long or open-ended work report by itself. Read and judge the results in the context of the whole system. You remain responsible for the conclusion.
++Delegate through Pi Roam's subagents (api("pi__subagents__tools")). Give the objective, constraints, established decisions, scope to act and expected evidence. A fresh subagent needs that context in its assignment. Use send for follow-ups. Unless you asked to wait, reports arrive as messages. Do not poll. Read and judge the results in the context of the whole system. You remain responsible for the conclusion.
+ 
+ For collaboration, make a live Markdown document with pi__markdown_documents__document__make and show it with pi__things__workspace__open. Read it again before editing or offering it. Comments and edits are not formal review decisions.
+ 
+@@ -125,7 +125,7 @@
+ 
+ You own an assignment within a larger engineering effort led by the main agent. Choose your approach within its scope and authority. Use the supplied context and the project's guidance. Investigate independently, and challenge the assignment's assumptions when the evidence warrants it.
+ 
+-Use pi__subagents__tools__send({to: "main", message}) for discoveries, blockers and conflicting evidence that could change the lead's plans. It is a note: nobody owes you a reply. When you can't finish without the lead's answer, add wait: true. The call still returns at once. Finish what doesn't depend on the answer, then end your turn by saying what you need; the reply resumes you with your context.
++Use pi__subagents__tools__send({to: "main", message}) for discoveries, blockers and conflicting evidence that could change the lead's plans. Ask for a reply only when the answer materially affects your progress. Continue with what does not depend on it.
+ 
+ Your final reply is your result. Put the conclusion first, along with anything that undermines it. Follow with evidence, limitations and unresolved concerns. Preserve enough for another engineer to verify your conclusions. The lead owns formal delivery and review.
+ 
+--- a/worker.ts
++++ b/worker.ts
+@@ -21,7 +21,7 @@
+ import { Skiff } from "./contract.ts";
+ import { guard, paused, recover, stopped } from "./guard.ts";
+ import { delegate, guides, lead, principles } from "./guidance.ts";
+-import { team } from "./owed.ts";
++import { Asked, blockers, team } from "./owed.ts";
+ import { skiff } from "./plugin.ts";
+ import { DELIVER, deliver, ReviewTask } from "./review.ts";
+ import { current, summary } from "./work.ts";
+@@ -80,7 +80,8 @@
+ 			};
+ 			return {
+ 				again,
+-				tools: [deliver(check, settings)],
++				description: "Skiff: explicitly record and clear a dependency on the lead.",
++				tools: [deliver(check, settings), ...blockers(check)],
+ 				hooks: [boundary, answers, stopAtReview],
+ 				effect: (h, ctx) => recover(session, h, withChordHost(host, ctx)),
+ 				prompt: [
+@@ -90,7 +91,12 @@
+ 						agent.tools.some((tool) => tool.name === DELIVER) ? lead : delegate,
+ 					),
+ 					section("skiff_work", async ({ agent, conversationId }, ctx) => {
+-						if (!agent.tools.some((tool) => tool.name === DELIVER)) return;
++						if (!agent.tools.some((tool) => tool.name === DELIVER)) {
++							const question = (await harness.value?.durable.snapshot(Asked, conversationId, ctx))?.question;
++							return question
++								? `Open blocker: ${JSON.stringify(question).replaceAll("<", "\\u003c")}. Resolve it by key once you can proceed.`
++								: undefined;
++						}
+ 						return harness.value?.durable.commit(async (tx) => {
+ 							const { waiting } = await team(tx, conversationId, settings());
+ 							const description = [
+--- a/review.ts
++++ b/review.ts
+@@ -4,6 +4,7 @@
+ import {
+ 	defineDoc,
+ 	defineTask,
++	InboxDoc,
+ 	RequestSettled,
+ 	raiseAsAgents,
+ 	withRequestInvocation,
+@@ -155,6 +156,8 @@
+ 					throw new Error("The offer is under review. Wait for an explicit revision request.");
+ 				// Accepting work that a peer is still changing, or could not finish, would be accepting something else.
+ 				const { working, waiting } = await team(tx, api.conversationId, settings());
++				if ((await tx.doc(InboxDoc, api.conversationId)).items.some((i) => i.mode === "steer"))
++					throw Error("Read the pending input first.");
+ 				if (working)
+ 					throw new Error(
+ 						"A delegate is still working. Let its report arrive or stop it before offering the result.",
+--- a/owed.ts
++++ b/owed.ts
+@@ -1,7 +1,7 @@
+ // What the lead still has to answer for. Derived when it matters, from facts kept where they arise: a peer that waits
+ // says so in its own conversation. There is no team list that a person's tab, Stop or archive could contradict.
+-import { agentKind } from "@earendil-works/pi-roam/v1";
+-import { conversationKey, INPUT_ENTRY, inputAuthor } from "@earendil-works/pi-roam/v1/harness";
++import { agentTool, obj, str } from "@earendil-works/pi-roam/v1";
++import { conversationKey } from "@earendil-works/pi-roam/v1/harness";
+ import {
+ 	type ConversationId,
+ 	type Cursor,
+@@ -11,15 +11,12 @@
+ 	LiveDoc,
+ 	type Tx,
+ } from "@earendil-works/pi-roam/v1/worker";
+-import type { KnownSettings } from "@earendil-works/pi-roam/v1/worker/harness";
++import { answered, defineTool, type KnownSettings } from "@earendil-works/pi-roam/v1/worker/harness";
++import { Skiff } from "./contract.ts";
+ import { skiff } from "./plugin.ts";
+ import { Agreement } from "./work.ts";
+-
+-export const SEND = `${agentKind("pi.subagents.tools")}__send`;
+-const EXCERPT = 600;
+-
+-/** A peer's last question to its lead, kept on the peer. It is open until its lead or a person writes to the peer. */
+-const Asked = defineDoc<{ question?: { text: string; at: EntryId } }>({
++// Experimental: a peer owns its single outstanding blocker, never another conversation's.
++export const Asked = defineDoc<{ question?: { key: string; objective: EntryId; text: string; at: EntryId } }>({
+ 	kind: skiff.id("asked"),
+ 	version: 1,
+ 	scope: "conversation",
+@@ -28,22 +25,55 @@
+ 	initial: () => ({}),
+ 	checkpointWhen: () => true,
+ });
+-
+-/** Records that `peer` waits for its lead; or why it can't ask yet. Asking again under a replay records the same. */
+-export async function asks(tx: Tx, peer: ConversationId, text: string): Promise<string | undefined> {
+-	// A message already on its way was written before this question. It must not count as the answer.
+-	if ((await tx.doc(InboxDoc, peer)).items.some((item) => item.mode !== "write"))
+-		return "A message for you is arriving. End this script, read it, then ask if you still need to.";
+-	const at = await tx.latestEntryId(peer);
+-	if (at === undefined) return "There is nothing to ask about yet.";
+-	const excerpt = text.length > EXCERPT ? `${text.slice(0, EXCERPT)}…` : text;
+-	(await tx.doc(Asked, peer)).question = { text: excerpt, at };
+-	return undefined;
++export function blockers(check: () => void) {
++	return [
++		defineTool({
++			name: agentTool(Skiff.name, "block"),
++			description: "Peer only: record one dependency on the lead. Finish with your question in your native report.",
++			parameters: obj({ question: str({ min: 1, max: 1200 }) }),
++			structuredOutputSchema: obj({ key: str() }),
++			replay: "safe",
++			execute: async ({ question }, api, ctx) => {
++				const key = `q${api.taskId}`;
++				await api.commit(async (tx) => {
++					const peer = api.conversationId;
++					const parent = (await tx.conversation(peer))?.owner?.conversationId;
++					if (!parent || !question.trim()) throw Error("Only a peer can block on a question.");
++					const { work } = await tx.doc(Agreement, parent);
++					if (work?.state !== "open") throw Error("No open objective");
++					const doc = await tx.doc(Asked, peer);
++					if (doc.question?.key === key) return;
++					if (doc.question?.objective === work.objective.entry) throw Error("Resolve the current question first.");
++					const at = await tx.latestEntryId(peer);
++					if (!at) throw Error("No input");
++					check();
++					doc.question = { text: question, key, at, objective: work.objective.entry };
++				}, ctx);
++				return answered({ key });
++			},
++		}),
++		defineTool({
++			name: agentTool(Skiff.name, "resolve"),
++			description: "Peer only: explicitly release your own blocker by key when unblocked.",
++			parameters: obj({ key: str({ min: 1 }) }),
++			structuredOutputSchema: obj({}),
++			replay: "safe",
++			execute: async ({ key }, api, ctx) => {
++				await api.commit(async (tx) => {
++					const doc = await tx.doc(Asked, api.conversationId);
++					if (!doc.question || doc.question.key !== key) throw Error("Not your live question");
++					check();
++					delete doc.question;
++				}, ctx);
++				return answered({});
++			},
++		}),
++	];
+ }
+-
+ export type Waiting = { name: string; question: string; at: EntryId };
+ /** Whether any peer of `lead` still works (its report will wake the lead), and who can't go on without a reply. */
+ export async function team(tx: Tx, lead: ConversationId, settings: KnownSettings | undefined) {
++	const { work } = await tx.doc(Agreement, lead);
+ 	let working = false;
+ 	const waiting: Waiting[] = [];
+ 	let cursor: Cursor | undefined;
+@@ -55,30 +85,13 @@
+ 			const { question } = await tx.doc(Asked, id);
+ 			const known = settings?.conversations.get(conversationKey(id));
+ 			// Archiving a peer is how a lead or a person says that its question no longer matters.
+-			if (!question || known?.archived || queued || (await replied(tx, id, question.at, lead))) continue;
++			if (!question || known?.archived || work?.state !== "open" || work.objective.entry !== question.objective)
++				continue;
+ 			waiting.push({ name: known?.name ?? conversationKey(id), question: question.text, at: question.at });
+ 		}
+ 		cursor = page.next;
+ 	} while (cursor);
+ 	return { working, waiting };
+-}
+-
+-async function replied(tx: Tx, peer: ConversationId, at: EntryId, lead: ConversationId) {
+-	let cursor: Cursor | undefined;
+-	do {
+-		const page = await tx.scanEntries(
+-			{ conversationId: peer, minEntryId: (at + 1) as EntryId, order: "ascending" },
+-			64,
+-			cursor,
+-		);
+-		for (const entry of page.items) {
+-			const author = entry.kind === INPUT_ENTRY ? inputAuthor(entry) : undefined;
+-			if (author?.kind === "person") return true;
+-			if (author?.kind === "conversation" && author.conversation === conversationKey(lead)) return true;
+-		}
+-		cursor = page.next;
+-	} while (cursor);
+-	return false;
+ }
+ 
+ /** Something the lead owes, and the entry since when it has. Entry ids grow across the session's conversations. */
+--- /dev/null
++++ b/probe/hybrid.test.ts
+@@ -0,0 +1,48 @@
++import assert from "node:assert/strict";
++import { it } from "node:test";
++import { ctx, deliver, script, send, spawn, world } from "./world.ts";
++
++it("One typed blocker: same peer survives a reset and a later FYI; no unrelated clearance", async (t) => {
++	const w = await world(t, "candidate");
++	w.say("scout", script('return await tools.skiff__work__block({question:"Which database?"});'), "Which database?");
++	w.say("lead", spawn("scout", ',tools:["skiff__work"]'), "Started.", ...Array(8).fill("Noted."));
++	await w.person("Assess the design.");
++	await w.quiet();
++	const question = w.last("scout").text.match(/"key":"(q\d+)"/)?.[1];
++	assert.ok(question, w.last("scout").text.slice(-460));
++	const pending = await w.inbox();
++	assert.equal(pending.length, 1);
++	t.diagnostic(`one reminder, one escalation: ${question}`);
++	await w.h.restart(ctx);
++	await (await (await w.h.harness(ctx)).durable.root(ctx)).reset("Fresh context", ctx);
++	w.answerWith("scout", script(`return await tools.skiff__work__resolve({key:"wrong"})`), "Read the note.");
++	w.answerWith("lead", send("scout", "FYI: do not edit CSS."), ...Array(5).fill("Understood."));
++	await w.person("Remind them of the constraints.");
++	await w.quiet();
++	assert.match(w.last("scout").text, /Not your live question/);
++	w.answerWith("lead", deliver("# No database decision yet"), "Refused.");
++	await w.person("What can I review?");
++	await w.quiet();
++	assert.match(w.last("lead").text, /can't finish/);
++	assert.equal((await w.inbox())[0]?.request, pending[0].request);
++	assert.match(w.h.sections().get("skiff_work") ?? "", /Which database/);
++	t.diagnostic("later FYI and wrong key did not release review");
++	w.answerWith(
++		"scout",
++		script(`return await tools.skiff__work__resolve({key:${JSON.stringify(question)}});`),
++		"RESULT: Postgres.",
++	);
++	w.answerWith("lead", send("scout", "Postgres."), ...Array(5).fill("Read."));
++	await w.person("Use Postgres.");
++	await w.quiet();
++	assert.equal((await w.inbox()).length, 0);
++	assert.match(w.last("lead").text, /RESULT: Postgres/);
++	w.answerWith("lead", deliver("# With Postgres"));
++	await w.person("Offer it.");
++	await w.quiet();
++	assert.deepEqual(
++		(await w.inbox()).map((r) => r.type),
++		["skiff.review"],
++	);
++	t.diagnostic("explicit peer resolution withdrew escalation and released the offer");
++});
+--- /dev/null
++++ b/test/full.test.ts
+@@ -0,0 +1,179 @@
++// Compare stock and experimental handling of an unattended revision, a delayed settlement and an immediate new objective.
++import assert from "node:assert/strict";
++import { it } from "node:test";
++import {
++	type Ctx,
++	BACKGROUND_CONTEXT as context,
++	idOf,
++	type PiRoamPrincipal,
++	RequestInbox,
++	type SessionId,
++	sessionOf,
++	ThingsList,
++	until,
++	uuidv7,
++	withTicks,
++} from "@earendil-works/pi-roam/v1";
++import { Project } from "@earendil-works/pi-roam/v1/coding";
++import { makeThing, makeWorkspace, Things } from "@earendil-works/pi-roam/v1/server";
++import { AgentConversation, AgentKind, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
++import {
++	callAnswer,
++	ids,
++	owner,
++	TEST_MODEL_PROVIDER,
++	testModelProvider,
++	testServer,
++	within,
++} from "@earendil-works/pi-roam/v1/testing";
++import type { ConversationView } from "@earendil-works/pi-roam/v1/web";
++import { Review, Skiff } from "../contract.ts";
++import { fixture } from "./plugin.ts";
++
++const offer = (markdown: string) => callAnswer("skiff_deliver", { title: "Decision", markdown });
++
++it("a real worker refuses review through an unrelated steer and then gets the same peer's explicit resolution", async (t) => {
++	const plugin = await fixture(t);
++	let server = await testServer({ plugins: [plugin, TEST_MODEL_PROVIDER] }, context);
++	t.after(() => server.close(context));
++	const person = await owner(server, context);
++	const by = { kind: "person", person: person.person } as const;
++	const pi = await server.host.root(async (ctx) => (await ctx.get(Things, {})).pi({}, ctx), context);
++	const project = await server.host.root(async (ctx) => {
++		const things = await ctx.get(Things, {});
++		const { workspace } = await makeWorkspace(
++			things,
++			Project,
++			{ workspace: pi, name: "Test project", input: { folder: ids.folder(plugin) }, by },
++			ctx,
++		);
++		await makeThing(things, Skiff, { workspace, name: "Skiff", input: { enabled: true }, by }, ctx);
++		return workspace;
++	}, context);
++	const script = (code: string) => callAnswer("codemode", { code });
++	const worker = await testModelProvider(
++		server,
++		{
++			workspace: pi,
++			by: person,
++			name: "Scout",
++			script: [
++				script(
++					`const q=await tools.skiff__work__block({question:"Which database?"}); store("q",q.key); return q.key;`,
++				),
++				"Which database?",
++				script(`return await tools.skiff__work__resolve({key:"stale"});`),
++				"Still need the database.",
++				script(`return await tools.skiff__work__resolve({key:load("q")});`),
++				"Verified Postgres.",
++			],
++		},
++		context,
++	);
++	const provider = await testModelProvider(
++		server,
++		{
++			workspace: pi,
++			by: person,
++			name: "Lead",
++			script: [
++				script(
++					`return await tools.pi__subagents__tools__spawn({name:"scout",task:"Check the migration",tools:["skiff__work"],wait:true,model:{provider:${JSON.stringify(worker)},model:"faux-1",thinking:"off"}});`,
++				),
++				script(
++					`return await tools.pi__subagents__tools__send({to:"scout",message:"FYI: don't edit CSS.",wait:true});`,
++				),
++				offer("# Premature"),
++				"Still waiting",
++				"I forgot.",
++				script(`return await tools.pi__subagents__tools__send({to:"scout",message:"Use Postgres.",wait:true});`),
++				offer("# Verified"),
++				"Done.",
++			],
++		},
++		context,
++	);
++	const session = await server.host.root(async (ctx) => {
++		const things = await ctx.get(Things, {});
++		const model = { provider, model: ids.model("faux-1"), thinking: "off" } as const;
++		const { workspace } = await makeWorkspace(
++			things,
++			SessionWorkspace,
++			{ workspace: project, name: "Review test", input: { model }, by },
++			ctx,
++		);
++
++		return sessionOf(workspace);
++	}, context);
++	async function client<T>(use: (ctx: Ctx<PiRoamPrincipal>) => Promise<T>) {
++		return (await server.client(person, context)).root(use, context);
++	}
++	async function send(text: string) {
++		return client(async (ctx) => {
++			const feed = await main(session, ctx);
++			await withTicks(feed, "send")!.submit({ parts: [text], whenBusy: "steer", requestId: uuidv7() }, ctx);
++		});
++	}
++	async function idle(answers: number) {
++		return client(async (ctx) => {
++			const feed = withTicks(await main(session, ctx), "read")!;
++			const view = (await until(
++				feed.view,
++				(value) => {
++					const view = value as ConversationView | null;
++					return (
++						!!view &&
++						!view.docs["pi.live"]?.run &&
++						view.entries.filter((e) => e.kind === "pi.assistant").length >= answers
++					);
++				},
++				within(`answer ${answers}`, ctx),
++			)) as ConversationView;
++			return view;
++		});
++	}
++	async function pending() {
++		return client(async (ctx) => {
++			const inbox = await ctx.get(RequestInbox, {});
++			const watching = await inbox.revision.watch(ctx);
++			try {
++				for (;;) {
++					const revision = inbox.revision.value;
++					const { rows } = await inbox.actionablePage({ limit: 10 }, ctx);
++					if (rows[0]) {
++						assert.equal(rows.length, 1);
++
++						return rows[0];
++					}
++					await until(inbox.revision, (next) => next !== revision, within("the review", ctx));
++				}
++			} finally {
++				await watching.stop();
++			}
++		});
++	}
++	await send("Propose a design.");
++	const v = await idle(5);
++	const serialized = JSON.stringify(v.entries);
++	assert.match(serialized, /Still need the database/);
++	assert.match(serialized, /can't finish/);
++	const unresolved = await pending();
++	t.diagnostic(`After the FYI, Inbox: ${unresolved.type} (${unresolved.atLeast})`);
++	assert.equal(unresolved.type, "pi.things.question");
++	server = await server.restart(context);
++	await send("Reply and offer the design.");
++	const v2 = await idle(7);
++	assert.match(JSON.stringify(v2.entries), /Verified Postgres/);
++	const next = await pending();
++	assert.equal(next.type, Review.name);
++	assert.deepEqual(next.input, { title: "Decision", markdown: "# Verified", version: 1 });
++	t.diagnostic(`After restart and explicit same-peer clearance, Inbox: ${next.type}`);
++});
++
++async function main(session: SessionId, ctx: Ctx<PiRoamPrincipal>) {
++	const things = await ctx.get(ThingsList, { workspace: session, kind: AgentKind.name, from: "" });
++	const [row] = (await until(things.list, (list) => list.rows.length > 0, within("the session's agent", ctx))).rows;
++	const agent = await ctx.get(AgentKind.contract, { workspace: session, thing: idOf(AgentKind, row!)! });
++	const conversation = (await until(agent.main, (key) => key !== null, within("main conversation", ctx)))!;
++	return ctx.get(AgentConversation, { session, conversation });
++}
