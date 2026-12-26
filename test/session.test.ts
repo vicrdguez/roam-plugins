@@ -1,37 +1,9 @@
-// Exercise the request bridge in both directions with a real Roam server, session worker and a scripted model.
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import {
-	type Ctx,
-	BACKGROUND_CONTEXT as context,
-	idOf,
-	type PiRoamPrincipal,
-	Request,
-	RequestInbox,
-	type SessionId,
-	sessionOf,
-	ThingsList,
-	until,
-	uuidv7,
-	Workspace,
-	withTicks,
-} from "@earendil-works/pi-roam/v1";
-import { Project } from "@earendil-works/pi-roam/v1/coding";
-import { makeThing, makeWorkspace, Things } from "@earendil-works/pi-roam/v1/server";
-import { AgentConversation, AgentKind, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
-import {
-	person as addPerson,
-	callAnswer,
-	ids,
-	owner,
-	TEST_MODEL_PROVIDER,
-	testModelProvider,
-	testServer,
-	within,
-} from "@earendil-works/pi-roam/v1/testing";
-import type { ConversationView } from "@earendil-works/pi-roam/v1/web";
-import { Review, Skiff } from "../contract.ts";
-import { fixture } from "./plugin.ts";
+import { BACKGROUND_CONTEXT as context, Request, RequestInbox, Workspace } from "@earendil-works/pi-roam/v1";
+import { callAnswer } from "@earendil-works/pi-roam/v1/testing";
+import { Review, Stalled } from "../contract.ts";
+import { sessionTest } from "./session.ts";
 
 const consult = callAnswer("codemode", {
 	code: `return await tools.pi__subagents__tools__spawn({name:"peer",task:"Assess the choices.",once:true});`,
@@ -39,109 +11,18 @@ const consult = callAnswer("codemode", {
 const offer = (markdown: string) => callAnswer("skiff_deliver", { title: "Decision", markdown });
 
 it("keeps the exact offer across restart, resumes only for revision and starts the next objective at v1", async (t) => {
-	const plugin = await fixture(t);
-	let server = await testServer({ plugins: [plugin, TEST_MODEL_PROVIDER] }, context);
-	t.after(() => server.close(context));
-	const person = await owner(server, context);
-	const by = { kind: "person", person: person.person } as const;
-	const pi = await server.host.root(async (ctx) => (await ctx.get(Things, {})).pi({}, ctx), context);
-	const project = await server.host.root(async (ctx) => {
-		const things = await ctx.get(Things, {});
-		const { workspace } = await makeWorkspace(
-			things,
-			Project,
-			{ workspace: pi, name: "Test project", input: { folder: ids.folder(plugin) }, by },
-			ctx,
-		);
-		await makeThing(things, Skiff, { workspace, name: "Skiff", input: { enabled: true }, by }, ctx);
-		return workspace;
-	}, context);
-	const provider = await testModelProvider(
-		server,
-		{
-			workspace: pi,
-			by: person,
-			script: [
-				"Plain answer",
-				consult,
-				offer("# A"),
-				"Not a revision",
-				offer("# B"),
-				offer("# New"),
-				offer("# Pending"),
-				offer("# Restored"),
-				offer("# Overwrite"),
-				"No more work",
-			],
-		},
-		context,
-	);
-	const session = await server.host.root(async (ctx) => {
-		const things = await ctx.get(Things, {});
-		const model = { provider, model: ids.model("faux-1"), thinking: "off" } as const;
-		const { workspace } = await makeWorkspace(
-			things,
-			SessionWorkspace,
-			{ workspace: project, name: "Review test", input: { model }, by },
-			ctx,
-		);
-
-		return sessionOf(workspace);
-	}, context);
-	const editor = await addPerson(server, { name: "Editor", in: [session], role: "editor" }, context);
-	async function client<T>(use: (ctx: Ctx<PiRoamPrincipal>) => Promise<T>) {
-		return (await server.client(person, context)).root(use, context);
-	}
-	async function send(text: string) {
-		return client(async (ctx) => {
-			const feed = await main(session, ctx);
-			await withTicks(feed, "send")!.submit({ parts: [text], whenBusy: "steer", requestId: uuidv7() }, ctx);
-		});
-	}
-	async function idle(answers: number, refused = false) {
-		return client(async (ctx) => {
-			const feed = withTicks(await main(session, ctx), "read")!;
-			const view = (await until(
-				feed.view,
-				(value) => {
-					const view = value as ConversationView | null;
-					return (
-						!!view &&
-						!view.docs["pi.live"]?.run &&
-						view.entries.filter((e) => e.kind === "pi.assistant").length >= answers
-					);
-				},
-				within(`answer ${answers}`, ctx),
-			)) as ConversationView;
-			const errors = view.entries.flatMap((e) => e.model?.filter((m) => m.role === "toolResult" && m.isError) ?? []);
-			if (refused) {
-				assert.equal(errors.length, 1);
-				assert.match(JSON.stringify(errors), /under review/);
-			} else assert.deepEqual(errors, []);
-			assert.equal(view.entries.filter((e) => e.kind === "pi.assistant").length, answers);
-			return view;
-		});
-	}
-	async function pending() {
-		return client(async (ctx) => {
-			const inbox = await ctx.get(RequestInbox, {});
-			const watching = await inbox.revision.watch(ctx);
-			try {
-				for (;;) {
-					const revision = inbox.revision.value;
-					const { rows } = await inbox.actionablePage({ limit: 10 }, ctx);
-					if (rows[0]) {
-						assert.equal(rows.length, 1);
-						assert.equal(rows[0].type, Review.name);
-						return rows[0];
-					}
-					await until(inbox.revision, (next) => next !== revision, within("the review", ctx));
-				}
-			} finally {
-				await watching.stop();
-			}
-		});
-	}
+	const { session, project, client, send, idle, restart, pending, editor } = await sessionTest(t, [
+		"Plain answer",
+		consult,
+		offer("# A"),
+		"Not a revision",
+		offer("# B"),
+		offer("# New"),
+		offer("# Pending"),
+		offer("# Restored"),
+		offer("# Overwrite"),
+		"No more work",
+	]);
 	await send("How does it work?");
 	await idle(1);
 	assert.equal(await client(async (ctx) => (await ctx.get(RequestInbox, {})).count({}, ctx)), 0);
@@ -152,7 +33,7 @@ it("keeps the exact offer across restart, resumes only for revision and starts t
 	const first = await pending();
 	assert.deepEqual(first.input, { title: "Decision", markdown: "# A", version: 1 });
 	assert.equal(first.atLeast, "admin");
-	const other = await server.client(editor, context);
+	const other = await editor();
 	assert.equal(await other.root(async (ctx) => (await ctx.get(RequestInbox, {})).count({}, ctx), context), 0);
 	await assert.rejects(
 		other.root(
@@ -171,7 +52,7 @@ it("keeps the exact offer across restart, resumes only for revision and starts t
 		),
 	);
 	assert.equal((await pending()).request, first.request);
-	server = await server.restart(context);
+	await restart();
 	const notes = "Account for the other caller.";
 	await client(async (ctx) => {
 		const review = await ctx.get(Request, { request: first.request });
@@ -222,14 +103,105 @@ it("keeps the exact offer across restart, resumes only for revision and starts t
 		previous: fourth.request,
 	});
 	await send("What are the risks?");
-	await idle(9, true);
+	await idle(9, [/under review/]);
 	assert.equal((await pending()).request, restored.request);
 });
 
-async function main(session: SessionId, ctx: Ctx<PiRoamPrincipal>) {
-	const things = await ctx.get(ThingsList, { workspace: session, kind: AgentKind.name, from: "" });
-	const [row] = (await until(things.list, (list) => list.rows.length > 0, within("the session's agent", ctx))).rows;
-	const agent = await ctx.get(AgentKind.contract, { workspace: session, thing: idOf(AgentKind, row!)! });
-	const conversation = (await until(agent.main, (key) => key !== null, within("main conversation", ctx)))!;
-	return ctx.get(AgentConversation, { session, conversation });
-}
+for (const choice of ["accept", "cancel"])
+	it(`keeps the next instruction when a cold worker receives ${choice} late`, async (t) => {
+		const { send, idle, pending, answer, restart } = await sessionTest(t, [
+			offer("First"),
+			"About the first design.",
+			offer("Second"),
+			"Done.",
+		]);
+		await send("Design A");
+		await idle(1);
+		const first = await pending();
+		await send("What about the cost of A?");
+		await idle(2);
+		await restart();
+		await answer(first.request, { choice });
+		await send("Now design B");
+		const view = await idle(3);
+		assert.deepEqual((await pending()).input, { title: "Decision", markdown: "Second", version: 1 });
+		const summary = view.entries
+			.filter((e) => e.kind === "pi.system" && JSON.stringify(e.model).includes("<skiff_work>"))
+			.at(-1);
+		assert.match(JSON.stringify(summary?.model), /Now design B/);
+	});
+for (const action of ["continue", "cancel", "supersede"])
+	it(`a missed revision reaches an Admin once; ${action} after restart`, async (t) => {
+		const { send, idle, pending, answer, restart, editor } = await sessionTest(t, [
+			offer("First"),
+			"I forgot.",
+			"I forgot again.",
+			offer("Replacement"),
+			"Unexpected turn",
+		]);
+		await send("Propose A");
+		await idle(1);
+		const first = await pending();
+		await answer(first.request, { choice: "revise", notes: "Support old clients." });
+		const view = await idle(3);
+		assert.equal(view.entries.filter((e) => e.kind === "pi.user").length, 1);
+		const alert = await pending(Stalled.name);
+		assert.equal(alert.atLeast, "admin");
+		assert.match(JSON.stringify(alert.input), /revision/);
+		await assert.rejects(
+			(await editor()).root(
+				async (ctx) =>
+					(await ctx.get(Request, { request: alert.request })).answer!({ answer: { choice: "cancel" } }, ctx),
+				context,
+			),
+		);
+		await assert.rejects(answer(alert.request, { choice: "accept" }));
+		await restart();
+		assert.equal((await pending(Stalled.name)).request, alert.request);
+		if (action === "continue") await answer(alert.request, { choice: "continue", notes: "Use the adapter." });
+		if (action === "cancel") {
+			await answer(alert.request, { choice: "cancel" });
+			await send("Another proposal");
+		}
+		if (action === "supersede") await send("Offer the updated design.");
+		const next = await idle(4);
+		if (action === "continue")
+			assert.equal(
+				next.entries.filter(
+					(e) => e.kind === "pi.harness.input" && JSON.stringify(e.model).includes("Use the adapter."),
+				).length,
+				1,
+			);
+		const revised = await pending(Review.name);
+		assert.deepEqual(revised.input, {
+			title: "Decision",
+			markdown: "Replacement",
+			...(action === "cancel" ? { version: 1 } : { version: 2, previous: first.request }),
+		});
+		await assert.rejects(answer(alert.request, { choice: "cancel" }));
+	});
+
+it("waits for an open Roam question rather than reminding or escalating the revision", async (t) => {
+	const { send, answer, idle, pending } = await sessionTest(t, [
+		offer("First"),
+		callAnswer("codemode", { code: 'return await tools.pi__things__workspace__ask({question:"Which client?"});' }),
+		"I need the client name.",
+		offer("Final"),
+		"Unexpected",
+	]);
+	await send("Design the migration");
+	await idle(1);
+	const first = await pending();
+	await answer(first.request, { choice: "revise" });
+	const question = await pending("pi.things.question");
+	const view = await idle(3);
+	assert.ok(!view.entries.some((e) => e.kind === "pi.user"));
+	await answer(question.request, { text: "Android" });
+	await idle(4);
+	assert.deepEqual((await pending()).input, {
+		title: "Decision",
+		markdown: "Final",
+		version: 2,
+		previous: first.request,
+	});
+});

@@ -1,4 +1,4 @@
-// The setting and the request in the Inbox and the transcript.
+// The setting and the requests in the Inbox and the transcript.
 import { skiff } from "./plugin.ts";
 
 export const messages = skiff.messages({
@@ -12,6 +12,16 @@ export const messages = skiff.messages({
 		note: "Give the lead and subagents Skiff’s engineering principles. The lead can send complete proposals to the session’s admins for review.",
 		review: "Skiff review",
 		show: "Read offer",
+		stalled: "Skiff: work stalled",
+		unresolved: "The lead left work unfinished after a reminder.",
+		showProblem: "Read problem",
+		reported: "Reported problem:",
+		guidance: "Guidance for the lead (optional)",
+		resume:
+			"Continue asks the lead to try again. It doesn’t accept any work. Cancel closes the objective without stopping running agents.",
+		clearGuidance: "Continue sends your guidance to the lead. Clear it to cancel.",
+		continue: "Continue",
+		continued: "You asked the lead to continue.",
 		accept: (version: number) => `Accept v${version}`,
 		revise: "Request revision",
 		cancel: "Cancel objective",
@@ -34,6 +44,16 @@ export const messages = skiff.messages({
 		note: "Der Hauptagent und seine Subagenten erhalten die technischen Grundsätze von Skiff. Der Hauptagent kann den Sitzungsadmins vollständige Vorschläge zur Prüfung vorlegen.",
 		review: "Skiff-Prüfung",
 		show: "Vorlage lesen",
+		stalled: "Skiff: Arbeit stockt",
+		unresolved: "Der Hauptagent hat die Arbeit trotz Erinnerung nicht abgeschlossen.",
+		showProblem: "Problem lesen",
+		reported: "Gemeldetes Problem:",
+		guidance: "Hinweise für den Hauptagenten (optional)",
+		resume:
+			"Mit „Fortsetzen“ bittest du den Hauptagenten um einen weiteren Versuch. Du nimmst damit keine Arbeit an. Ein Abbruch beendet den Auftrag, stoppt aber keine laufenden Agenten.",
+		clearGuidance: "Mit „Fortsetzen“ sendest du deine Hinweise an den Hauptagenten. Lösche sie, um abzubrechen.",
+		continue: "Fortsetzen",
+		continued: "Du hast den Hauptagenten gebeten, fortzufahren.",
 		accept: (version: number) => `v${version} annehmen`,
 		revise: "Überarbeitung anfordern",
 		cancel: "Auftrag abbrechen",

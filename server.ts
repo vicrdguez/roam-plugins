@@ -1,12 +1,12 @@
 import { bool, defineFacet } from "@earendil-works/pi-roam/v1";
 import { serveRequestTypes, thingServer } from "@earendil-works/pi-roam/v1/server";
-import { Review, Skiff } from "./contract.ts";
+import { Review, Skiff, Stalled } from "./contract.ts";
 import { skiff } from "./plugin.ts";
 
 const Enabled = skiff.thingValue(Skiff, "enabled", { version: 1, schema: bool(), empty: false });
 
 export default defineFacet((host, self) => {
-	serveRequestTypes(self, [Review]);
+	serveRequestTypes(self, [Review, Stalled]);
 	thingServer(host, Skiff, {
 		values: [Enabled],
 		making: async ({ thing, input }, ctx) => {

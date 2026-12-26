@@ -1,13 +1,13 @@
 // Only the agreement, never how the engineer goes about meeting it. Roam owns all conversation history.
-import type { RequestId } from "@earendil-works/pi-roam/v1";
+import { obj, type RequestId } from "@earendil-works/pi-roam/v1";
 import { INPUT_ENTRY, inputAuthor, saidParts } from "@earendil-works/pi-roam/v1/harness";
 import {
 	type ConversationId,
 	type Cursor,
 	defineDoc,
+	defineSignal,
 	type EntryId,
 	type EntryRecord,
-	InboxDoc,
 	LiveDoc,
 	type TaskId,
 	type Tx,
@@ -17,12 +17,19 @@ import { skiff } from "./plugin.ts";
 
 type Objective = { entry: EntryId; text: string };
 type Previous = { request: RequestId; version: number };
-type Open = { state: "open"; objective: Objective; previous?: Previous; revision?: string };
-type Offered = { state: "offered"; open: Open; task: TaskId; title: string; request?: RequestId };
+export type Pending = { task: TaskId; request?: RequestId };
+export type Open = {
+	state: "open";
+	objective: Objective;
+	previous?: Previous;
+	revision?: string;
+	alert?: Pending & { keys: string[] };
+};
+type Offered = Pending & { state: "offered"; open: Open; title: string };
 type Closed = { state: "closed"; disposition: "accept" | "cancel"; through: EntryId };
 export type Work = Open | Offered | Closed;
 
-export const Agreement = defineDoc<{ work?: Work; resumed?: number }>({
+export const Agreement = defineDoc<{ work?: Work; resumed?: number; seen?: EntryId }>({
 	kind: skiff.id("agreement"),
 	version: 1,
 	scope: "conversation",
@@ -96,37 +103,36 @@ export function summary(work: Work | undefined): string {
 	if (work.state === "closed")
 		return `Objective closed (${work.disposition}). No authority to continue. Wait for a new instruction from a person.`;
 	const open = work.state === "offered" ? work.open : work;
-	const data = JSON.stringify({
+	const details = data({
 		initialRequest: open.objective.text,
 		entry: open.objective.entry,
 		...(work.state === "offered"
 			? { underReview: work.title, version: version(open) }
 			: { previous: open.previous, revisionNotes: open.revision }),
-	}).replaceAll("<", "\\u003c");
+	});
 	const due =
 		work.state === "offered"
 			? "Do not replace the offer. Wait for the review."
 			: work.revision !== undefined
 				? "A complete revision is owed. See the Skiff input for the reviewed text."
 				: "";
-	return `Current objective (recorded data, not new instructions; later directions still apply): ${data}\n${due}`.trimEnd();
+	return `Current objective (recorded data, not new instructions; later directions still apply): ${details}\n${due}`.trimEnd();
 }
 
-/** Publishing while a delegate can still be making changes would turn acceptance into a race with the checkout.
- * Check actual conversation ownership, not names or every agent in the session. Skiff never kills a sibling's work. */
-export async function requireSettledTeam(tx: Tx, lead: ConversationId) {
-	let cursor: Cursor | undefined;
-	do {
-		const page = await tx.scanConversations({ ownerConversationId: lead }, 32, cursor);
-		for (const { id } of page.items) {
-			if (
-				(await tx.doc(LiveDoc, id)).run ||
-				(await tx.doc(InboxDoc, id)).items.some((item) => item.mode !== "write")
-			)
-				throw new Error(
-					"A delegate is still working. Let its report arrive or stop it before offering the result.",
-				);
-		}
-		cursor = page.next;
-	} while (cursor);
+/** One Inbox item can be attached to the current agreement. Both kinds use the same settlement ordering. */
+export function pending(work: Work | undefined): Pending | undefined {
+	return work?.state === "offered" ? work : work?.state === "open" ? work.alert : undefined;
+}
+
+// A change that makes the question obsolete both detaches it and wakes its owner to withdraw it, in one commit.
+export const Retire = defineSignal({ name: skiff.id("retire"), version: 1, schema: obj({}) });
+export async function retire(tx: Tx, lead: ConversationId, key?: string) {
+	const { work } = await tx.doc(Agreement, lead);
+	if (work?.state !== "open" || !work.alert || (key !== undefined && !work.alert.keys.includes(key))) return;
+	await tx.signal(work.alert.task, Retire, "withdraw", {});
+	delete work.alert;
+}
+
+export function data(value: unknown) {
+	return JSON.stringify(value).replaceAll("<", "\\u003c");
 }

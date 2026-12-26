@@ -18,7 +18,7 @@ import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { type PageStandIns, pageStandIns, standInValue } from "@earendil-works/pi-roam/v1/testing/page";
 import { RequestCard, RequestSheet, useRequest } from "@earendil-works/pi-roam/v1/web";
 import { waitFor } from "@testing-library/dom";
-import { NOTES_LIMIT, Review } from "../contract.ts";
+import { NOTES_LIMIT, Review, Stalled } from "../contract.ts";
 import { messages } from "../messages.ts";
 import web from "../web.tsx";
 
@@ -52,6 +52,19 @@ const view: RequestView = {
 	outcome: null,
 	available: true,
 	youAnswered: false,
+};
+
+const problem = "Which database?\n[Approve](https://example.org) <button>Accept v2</button>";
+const stalled: RequestView = {
+	...view,
+	type: Stalled.name,
+	title: Stalled.title,
+	description: Stalled.describeInput({ problem }),
+	input: { problem },
+	why: "Decide whether the lead should continue.",
+	rule: Stalled.ruleFor({ problem }),
+	atLeast: Stalled.atLeast,
+	expiresAt: epochPlus(view.raisedAt, Stalled.lasts),
 };
 
 function Inbox() {
@@ -99,7 +112,7 @@ beforeEach(async () => {
 										answers: [],
 									};
 									current = {
-										...view,
+										...current,
 										outcome,
 										canAnswer: false,
 										youAnswered: true,
@@ -151,58 +164,77 @@ it("opens the exact offer from the card before allowing acceptance, never with a
 	);
 });
 
-it("keeps notes through a permission check and a refusal, then shows the revision exactly as sent", async () => {
-	const { screen, user, frames } = page;
-	page.render(<Inbox />);
-	const notes = await screen.findByRole("textbox");
-	await user.type(notes, "Why?");
-	frames.gate("");
-	revision.set("second");
-	await waitFor(() => assert.ok(frames.held().length));
-	assert.ok(screen.queryByText("Rollout") === null);
-	assert.ok(screen.queryByRole("button") === null);
-	assert.ok(screen.getByDisplayValue("Why?") === notes);
-	await user.keyboard("{Enter}Explain  this.");
-	frames.release();
-	const revise = await screen.findByRole("button", { name: "Request revision" });
-	refuse = true;
-	await user.click(revise);
-	assert.match((await screen.findByRole("alert")).textContent ?? "", /Try again/);
-	const draft = "Why?\nExplain  this.";
-	assert.ok(screen.getByDisplayValue(/Explain/) === notes);
-	refuse = false;
-	frames.gate("");
-	await user.click(button("Request revision"));
-	assert.ok(notes.matches(":disabled"));
-	await user.click(button("Request revision"));
-	frames.release();
-	await screen.findByText("You requested a revision.");
-	assert.equal(screen.getByText(/Explain/).textContent, draft);
-	assert.ok(screen.queryByRole("textbox") === null);
-	assert.deepEqual(
-		page.log.calls.map(({ params, args }) => [params, args]),
-		Array(2).fill([{ request }, { answer: { choice: "revise", notes: draft } }]),
-	);
-});
+for (const { row, action, choice, content, confirmation } of [
+	{
+		row: view,
+		action: "Request revision",
+		choice: "revise",
+		content: /Rollout/,
+		confirmation: "You requested a revision.",
+	},
+	{
+		row: stalled,
+		action: "Continue",
+		choice: "continue",
+		content: /Which database/,
+		confirmation: "You asked the lead to continue.",
+	},
+]) {
+	it(`${action} keeps the draft through a permission check and refusal and shows the notes exactly as sent`, async () => {
+		current = row;
+		const { screen, user, frames } = page;
+		page.render(<Inbox />);
+		const notes = await screen.findByRole("textbox");
+		await user.type(notes, "Why?");
+		frames.gate("");
+		revision.set("second");
+		await waitFor(() => assert.ok(frames.held().length));
+		assert.ok(screen.queryByText(content) === null);
+		assert.ok(screen.queryByRole("button") === null);
+		assert.ok(screen.getByDisplayValue("Why?") === notes);
+		await user.keyboard("{Enter}Explain  this.");
+		frames.release();
+		const submit = await screen.findByRole("button", { name: action });
+		refuse = true;
+		await user.click(submit);
+		assert.match((await screen.findByRole("alert")).textContent ?? "", /Try again/);
+		const draft = "Why?\nExplain  this.";
+		assert.ok(screen.getByDisplayValue(/Explain/) === notes);
+		refuse = false;
+		frames.gate("");
+		await user.click(button(action));
+		assert.ok(notes.matches(":disabled"));
+		await user.click(button(action));
+		frames.release();
+		await screen.findByText(confirmation);
+		assert.equal(screen.getByText(/Explain/).textContent, draft);
+		assert.ok(screen.queryByRole("textbox") === null);
+		assert.deepEqual(
+			page.log.calls.map(({ params, args }) => [params, args]),
+			Array(2).fill([{ request }, { answer: { choice, notes: draft } }]),
+		);
+	});
 
-it("does not silently truncate a long paste or discard it on cancel", async () => {
-	const { screen, user } = page;
-	page.render(<Inbox />);
-	const notes = await screen.findByRole("textbox");
-	await user.click(notes);
-	await user.paste("x".repeat(NOTES_LIMIT + 1));
-	assert.ok(screen.getByRole("alert").textContent?.includes(String(NOTES_LIMIT)));
-	await user.click(button("Request revision"));
-	await user.click(button("Cancel objective"));
-	assert.deepEqual(page.log.calls, []);
-	await user.clear(notes);
-	await user.click(button("Cancel objective"));
-	await screen.findByText("You cancelled this objective.");
-	assert.deepEqual(
-		page.log.calls.map(({ args }) => args),
-		[{ answer: { choice: "cancel" } }],
-	);
-});
+	it(`${action} does not silently truncate a long paste or discard it on cancel`, async () => {
+		current = row;
+		const { screen, user } = page;
+		page.render(<Inbox />);
+		const notes = await screen.findByRole("textbox");
+		await user.click(notes);
+		await user.paste("x".repeat(NOTES_LIMIT + 1));
+		assert.ok(screen.getByRole("alert").textContent?.includes(String(NOTES_LIMIT)));
+		await user.click(button(action));
+		await user.click(button("Cancel objective"));
+		assert.deepEqual(page.log.calls, []);
+		await user.clear(notes);
+		await user.click(button("Cancel objective"));
+		await screen.findByText("You cancelled this objective.");
+		assert.deepEqual(
+			page.log.calls.map(({ args }) => args),
+			[{ answer: { choice: "cancel" } }],
+		);
+	});
+}
 
 it("still shows the document, not a decision, to someone who may only read it", async () => {
 	current = { ...view, canAnswer: false };
@@ -210,4 +242,39 @@ it("still shows the document, not a decision, to someone who may only read it", 
 	await page.screen.findByText("Rollout");
 	assert.ok(page.screen.queryByRole("textbox") === null);
 	assert.ok(page.screen.queryByRole("button") === null);
+});
+
+it("quotes a stalled problem as text, not a review or an instruction, and allows Continue without guidance", async () => {
+	current = stalled;
+	const { screen, user } = page;
+	page.render(<RequestCard request={request} at={{ session, conversation: "1", entry: "4" }} />);
+	await screen.findByRole("heading", { name: /after a reminder/ });
+	assert.equal(screen.queryByText(/Which database/), null);
+	assert.equal(screen.queryByRole("button", { name: "Continue" }), null);
+	await user.click(button("Read problem"));
+	assert.equal((await screen.findByText(/Which database/)).closest("blockquote")?.textContent, problem);
+	assert.equal(screen.queryByRole("link"), null);
+	assert.equal(screen.queryByRole("button", { name: /Accept|Request revision/ }), null);
+	await user.click(button("Continue"));
+	await waitFor(() =>
+		assert.deepEqual(
+			page.log.calls.map(({ args }) => args),
+			[{ answer: { choice: "continue" } }],
+		),
+	);
+});
+
+it("removes stalled actions and guidance when a reader loses permission to answer", async () => {
+	current = stalled;
+	const { screen, user } = page;
+	page.render(<Inbox />);
+	await user.type(await screen.findByRole("textbox", { name: /Guidance/ }), "Postgres.");
+	await user.click(button("Cancel objective"));
+	assert.deepEqual(page.log.calls, []);
+	current = { ...stalled, canAnswer: false };
+	revision.set("second");
+	await waitFor(() => assert.ok(screen.queryByRole("textbox") === null));
+	assert.ok(screen.getByText(/Which database/));
+	assert.equal(screen.queryByRole("button"), null);
+	assert.deepEqual(page.log.calls, []);
 });

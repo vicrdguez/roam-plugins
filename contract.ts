@@ -53,3 +53,22 @@ export const Review = skiff.request("review", {
 });
 export type Offer = Static<typeof Review.input>;
 export type Decision = Static<typeof Review.answer>;
+
+/** A stalled commitment can be continued or cancelled, never accepted as a finished artifact. */
+export const Stalled = skiff.request("stalled", {
+	version: 1,
+	title: messages.message("stalled"),
+	input: obj({ problem: str({ min: 1, max: 4000 }) }),
+	answer: obj({ choice: oneOf("continue", "cancel"), notes: opt(str({ max: NOTES_LIMIT })) }),
+	validateAnswer: (_, answer) => {
+		if (answer.choice !== "continue" && answer.notes !== undefined)
+			throw invalid("args", "Only Continue sends guidance.");
+	},
+	raisedBy: "agents",
+	workerRaise: true,
+	answeredBy: { atLeast: admin },
+	notice: false,
+	describe: () => "The lead stopped with work outstanding.",
+});
+export type StallInput = Static<typeof Stalled.input>;
+export type StallDecision = Static<typeof Stalled.answer>;

@@ -1,21 +1,12 @@
 # Preserve the owner's judgment without prescribing the engineer's method
 
-A better model should do better work without a workflow change. A normal question is answered in chat. A formal offer creates one fact the host doesn't know: **which complete artifact the owner is judging, and what the engineer owes after the decision**.
+Skiff keeps the agreement between a person and one engineer. Roam owns the project, access rules, model, runtime, conversations, messaging and UI. A better model should do better work without a workflow change. Nothing checks for a particular engineering sequence, number of agents, or wording of an answer.
 
-## What belongs to Roam
+## What is durable
 
-| Need | Choice | Why |
-| --- | --- | --- |
-| A lead across objectives | Roam's top-level conversation | A new session per revision would lose context, sharing and the person's model choices. A fork gets its own agreement. |
-| Project activation | One inherited `skiff.work` setting, seeded off | A shared setting holds only a boolean. Review data never travels down the workspace tree. Admins can switch it on for one place. |
-| Authority | Roam's attributed inputs and Admin-only `skiff.review` request | The server verifies the voter at decision time. The model never submits a verdict, nominates approvers or supplies a session ID. Ordinary sender text is never parsed for authorization. |
-| Questions and collaboration | Native `ask`, Markdown documents, comments | A request for information is not a contract to revise. A live document is editable by design; it is not a stable basis for acceptance. |
-| Delegation | Native subagents and their tabs | Reuse the visible conversation, context, choice of model, tools, messaging, Stop and recovery. A second registry of “assignments” would disagree with what people can do in those tabs. |
-| Taste and project knowledge | Stable prompt sections, plugin topics, native skills | Share the same values; fetch depth as needed. Never copy files into every project, overwrite personal skills or install a second discovery mechanism. |
+`skiff.work` is an inherited setting, seeded off. It stores one boolean, never a project's working history. `worker.ts` contributes tools, hooks and role-specific prompt sections where Use and the live switch allow them. The tools check again at execution. Committed delivery tasks remain installed independently, as Roam's subagent carriers do.
 
-## What belongs to Skiff
-
-`work.ts` keeps the current agreement in a conversation-scoped Durable document, not a shared thing. Open, offered and closed describe rights and obligations, not stages of engineering. Looking at two designs in parallel doesn't require a new state.
+`work.ts` keeps the current agreement on the lead conversation. A fork gets its own agreement; it never owns the parent's work. A direct human input supplies the objective. Roam's `INPUT_ENTRY`, `inputAuthor` and `saidParts` separate the person's words from a widget action, chat digest, mention expansion, subagent report or plugin message. The prompt keeps a bounded excerpt and entry address; the transcript is the full record. First enablement in an old conversation starts with the current run.
 
 ```text
 person's instruction → open ── deliver ──→ offered ── accept/cancel ──→ closed
@@ -24,26 +15,32 @@ person's instruction → open ── deliver ──→ offered ── accept/can
                          └──────────── next human instruction ──────────┘
 ```
 
-The first direct person input supplies the objective. Roam's `INPUT_ENTRY`, `inputAuthor` and `saidParts` separate what a person wrote from a widget action, chat digest, mention expansion, subagent report or plugin message. The prompt keeps a bounded excerpt and entry address; the transcript is the full record. The first run after enabling does not import earlier work. Fork ancestry and the entry boundary at close keep older directions out of the next objective. A plain answer neither triggers a reminder nor creates an Inbox item.
+An escalation is a question about open work, not a new work state. Continue returns the problem and the Admin's guidance without discharging anything. Cancel closes the objective. No decision expands the engineer's authority.
 
-`worker.ts` installs guidance and the one delivery capability where the setting is held. Roam enforces `scope: "main"` at invocation, including nested calls; the tool also checks the live setting. Direct, model-only delivery is deliberate: publication ends a turn, not a line of a Code Mode script. A mixed round ends after its tools settle. The revision reminder is based on recorded debt and inputs actually placed in the run, never the wording of the answer.
+## Peers own their blockers
 
-## Why a request plus one background task
+A conversation ending its turn and a peer completing its assignment are different facts. Roam provides the first. For the second, Skiff records only the exception: a peer explicitly says it needs an answer. There is no second team registry or assignment scheduler.
 
-`contract.ts` declares the immutable input and the three possible answers. `web.tsx` gives Roam one form for the card and Inbox. There is no parallel review app, custom networking, persistent draft store or mutable artifact ID. The previous request ID links versions, never a new objective.
+`peers.ts` binds a blocker to its owning conversation, its lead's current objective entry and a unique tool-task key. The peer asks in its native report. The lead sends a normal message. Only the same peer can resolve the matching live key. The server needn't interpret correspondence, and the user can still help from a peer's tab. Native archive abandons the question; Stop alone does not. An archived question is retired rather than merely hidden. A stale question can't count under another objective. Tool receipts cover replay of both operations.
 
-A normal plugin request sends a **status**, not the checked answer, and starts a model turn even on acceptance. Parking the lead's own tool for a week would leave the conversation busy and tie review to Stop. Instead `review.ts` runs a conversation-owned background task using Roam's worker API. It is a continuation of the originating tool call, not a polling loop:
+The lead's delivery commit checks the actual child conversations and their queued work, recorded blockers, and the lead's unread steering inputs. The last check catches a report already admitted while the lead was generating. A follow-up must wait for the turn to end, so it doesn't prevent delivery. No check can see a carrier not yet admitted or recall commands already in flight. The tool hook stops further actions during formal review and after closure. An owner Stop pauses the lead's tools, not the native carriers: a report can still cost a generation.
 
-1. In one local commit check the agreement, reserve the offer, create the task and store the tool receipt. A replay reads its receipt. No server call holds this commit open.
-2. The task raises the native request under its durable invocation and the real tool call. A retry has the same server identity. Roam persists the card and delivers `RequestSettled` to this task (`notice: false`); an early signal waits for its key. There is no timer while waiting for a person.
-3. Match the owning task **and** request. On revision, admitting the exact text and notes as a Skiff input, recording the debt and finishing the task are one local commit. Roam keeps that input through Stop. On acceptance or cancellation only record closure. A closed, declined or expired request without a verdict reopens work without inventing approval.
+Use native async reports and transcript entry references for collaboration. For independent surveys prefer bounded Code Mode batches with `wait` or `once`, keeping selected evidence with `store`/`load` if appropriate. They hold the lead's turn open and are not for peers that need interaction. [The experiments](delegation.md) explain this trade-off.
 
-A session archive is special: Roam closes requests from the departing session without waking their callers. `guard.ts` reconciles sleeping reviews on restore. It will synthesize only a **closed** signal, never a verdict. If publication cannot be confirmed after bounded retries, the lead receives an explicit failure instead of silently waiting. This is not a distributed transaction: if all receipts are lost, check the Inbox before resubmitting. An old task cannot decide a newer offer. The settlement boundary is the worker's commit, not the instant a remote browser clicks a button.
+## One reminder, then a person
 
-## Where native semantics differ
+`commitments.ts` considers a revision or an unresolved blocker when the lead voluntarily finishes, not when a person presses Stop. Outstanding work that will wake the lead, a pending input, an open request in this conversation, a stopped lead or an existing escalation suppresses a reminder. A person in the current run can get a plain answer instead of a revision reminder. A blocked peer still needs help.
 
-A session Admin is the reviewer, not necessarily the original sender. A prompt is not an access check. While Skiff is in effect, its tool hook also guards withdrawals, because Roam's generic withdrawal is session-wide. An offered objective must first be released by its reviewer, even if someone writes in chat. Disabling the setting withdraws the tools and hooks, not outstanding delivery tasks. Existing reviews can still return revisions.
+The reminder names the outstanding keys. Only the exact continuation placed by Durable in this run counts; a proposed continuation can be dropped when other input wins. An unchanged second miss rechecks the facts and reserves one Admin request. Progress invalidates an obsolete question and signals its durable task to withdraw it. A direct human message intervening in an escalation asks the server to withdraw it: if a reviewer already answered, the server returns that outcome instead. An ordinary Roam Question could involve Participants; it cannot substitute for this Admin decision.
 
-Roam subagents belong to conversations, not to a particular objective. Rather than stopping possibly unrelated work by name, delivery checks for active or queued work in the lead's child conversations. During review or after closure, the hook blocks further tool calls from that lead and its delegates. This is a check at tool boundaries, not process isolation: it cannot recall a command already in flight or prevent a late report from reaching the model. Likewise, after a lead Stop the recorded stop marker prevents a report from re-enabling lead tools. Only a new human run or a checked revision can resume them. It doesn't stop the delegates.
+## Decisions and recovery
 
-The original private scheduler, silent notes, bounded queue, digest, second-stop escalation and chat-quote cancellation are not emulated. The most consequential remaining question is whether projects need strict limits and a true no-wake pause. Those need a Roam-level input delivery or scheduling capability, not prose asking a model to ignore already delivered messages.
+`contract.ts` declares immutable review and stalled-work requests. `web.tsx` provides their transcript and Inbox forms. A shared live Markdown document is a draft, not a stable basis for acceptance. A normal plugin request starts a turn even on acceptance and tells the agent the status, not the checked answer. Parking the tool would leave the conversation busy. Instead `review.ts` uses a conversation-owned background task and Roam's `notice: false` settlement signal:
+
+1. Reserve the item and create the task in one commit. A repeated tool call reads its receipt. The server call happens outside the commit.
+2. Raise the request under the task's stable invocation. Roam stores the card; an early settlement waits for its signal key. There is no timer while waiting for the person.
+3. Match the task and request against the agreement before applying the checked answer. Admission of any continuation, the state change and completion of the task are one local commit. Revision returns the exact artifact and notes; Continue supplies guidance. Accept and Cancel do not start a generation. Expiry, decline or withdrawal grants nothing. Progress that overtakes a remote raise withdraws the obsolete receipt instead of letting it decide later work.
+
+**The close boundary is what the lead saw, not the transcript tail at settlement.** After a cold start, the server can acknowledge Cancel and place a new instruction before the session worker receives Cancel. `guard.ts` checks an outstanding request before the lead prepares its next prompt. If the server has already settled it, the worker waits outside the transaction for the local delivery, not for the person. This is bounded to five seconds. On timeout the lead is told not to act and the observed entry boundary stays put. Subsequent input retries the check. The worker never fabricates a verdict from a status or compares clocks.
+
+Roam closes requests on session archive without waking the departing worker. On restore Skiff reconciles closed requests without inventing a verdict. If publication repeatedly fails, the lead receives an explicit failure; a failed escalation is a passive notice, not another automatic turn. A server write and a worker commit are not a distributed transaction: if all receipts are lost, check the Inbox before resubmitting.

@@ -7,9 +7,10 @@ root=$(CDPATH='' cd "$here/../.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/skiff-design.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 cd "$root"
-cp -R *.ts *.tsx *.json docs *.md "$work/"
-mkdir "$work/test"
-cp test/plugin.ts "$work/test/"
+# Reproduce the pre-implementation control, not today's plugin. Keep the same locked dev SDK.
+git archive 42b289f52b034b67e88703106e0e974ba7b9e782 -- '*.ts' '*.tsx' '*.json' docs '*.md' test/plugin.ts > "$work/base.tar"
+tar -xf "$work/base.tar" -C "$work"
+rm "$work/base.tar"
 ln -s "$root/node_modules" "$work/node_modules"
 cd "$work"
 apply() { patch -s --batch --fuzz=0 -p1 < "$here/$1.patch"; }

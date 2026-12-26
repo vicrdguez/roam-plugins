@@ -1,6 +1,6 @@
 # Disposable Skiff design experiments
 
-These are snapshots for [the design decision](../../docs/delegation.md), **not patches for the live plugin**. The runner copies the original source to a fresh temporary folder, shares the development dependencies, overlays just the selected experiment, uses scripted models and removes the copy. No running Pi, credentials or real model calls are needed. Run from the project root inside `nix develop` after `npm ci --ignore-scripts`.
+These are snapshots for [the design decision](../../docs/delegation.md), **not patches for the live plugin**. The runner extracts the original source from git commit `42b289f` (requires local history) to a fresh temporary folder, shares the development dependencies, overlays just the selected experiment, uses scripted models and removes the copy. No running Pi, credentials or real model calls are needed. Run from the project root inside `nix develop` after `npm ci --ignore-scripts`.
 
 ```sh
 sh test/design/run.sh astra       # transcript projection, restart, queued steer, timing

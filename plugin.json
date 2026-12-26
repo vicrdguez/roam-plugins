@@ -1,7 +1,7 @@
 {
 	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
 	"name": "skiff",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"title": "Skiff",
 	"description": "One engineer owns your objective. Review complete proposals in your Inbox, return them for revision or close the work. Off until enabled for a place.",
 	"icon": "description",

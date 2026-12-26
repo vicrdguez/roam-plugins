@@ -1,6 +1,8 @@
 # Delegation: keep the conversation, record the blocker
 
-**Design recommendation, not current plugin behaviour.** Keep Roam’s subagent controls. Try one optional addition: a peer can say “I can’t finish until I have an answer” and later clear that specific blocker. Share the lead’s reminder and escalation rule with overdue revisions. Don’t build an assignment manager.
+**Experiment record, Skiff 0.1.0.** The [current plugin](architecture.md) combines the typed peer operations, Admin-only escalation and close-boundary fix. The observations and recommendations below refer to the original trials.
+
+**Recommendation.** Keep Roam’s subagent controls. Try one optional addition: a peer can say “I can’t finish until I have an answer” and later clear that specific blocker. Share the lead’s reminder and escalation rule with overdue revisions. Don’t build an assignment manager.
 
 ## What the two experiments changed
 
