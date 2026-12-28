@@ -6,11 +6,22 @@ import { createServer, type Server } from "node:http";
 import net, { type AddressInfo } from "node:net";
 import { after, afterEach, before, beforeEach, it, mock, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { BACKGROUND_CONTEXT as context, type IdOf, type ThingId, until, Workspace } from "@earendil-works/pi-roam/v1";
+import {
+	type Ctx,
+	BACKGROUND_CONTEXT as context,
+	type IdOf,
+	type PiRoamPrincipal,
+	type ThingId,
+	until,
+	Workspace,
+} from "@earendil-works/pi-roam/v1";
 import { CredentialSignIn } from "@earendil-works/pi-roam/v1/auth";
-import { builtInKindOf } from "@earendil-works/pi-roam/v1/providers";
+import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
+import { builtInKindOf, type ProviderId } from "@earendil-works/pi-roam/v1/providers";
 import { makeThing, Things } from "@earendil-works/pi-roam/v1/server";
 import {
+	builtInPlugin,
+	ids,
 	owner,
 	TEST_MODEL_PROVIDER,
 	type TestHarness,
@@ -19,7 +30,7 @@ import {
 	testServer,
 } from "@earendil-works/pi-roam/v1/testing";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
-import type { HeldThing } from "@earendil-works/pi-roam/v1/worker/harness";
+import { type HeldThing, HeldThings, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
 import { type Provider, Web } from "../contract.ts";
 import { makePdf } from "./fixtures/pdf.ts";
 import { installed } from "./plugin.ts";
@@ -284,6 +295,49 @@ it("stops spending an API key within a batch once a person turns OpenAI off", as
 	// Three run side by side. The rest hadn't been sent.
 	assert.ok(requests.length <= 3, `${requests.length} requests`);
 	assert.match(value?.queries[5]?.error ?? text, /config: /);
+});
+
+it("searches through a login with a configuration of its own once the session has used one of its models", async (t) => {
+	// Roam's own provider code, which sends a configured provider's requests, and the session's real model choices.
+	await h.close(context);
+	h = await testHarness(
+		server,
+		{ plugins: [plugin.path, builtInPlugin("providers"), builtInPlugin("mentions")], settings: "agent thing" },
+		context,
+	);
+	const requests = openai(t, () => answered());
+	const login = await signIn();
+	await setting("openai");
+	const person = await owner(server, context);
+	const as = (change: (ctx: Ctx<PiRoamPrincipal>) => Promise<unknown>) =>
+		server.host.root(change, context, { principal: person });
+	const OpenAI = builtInKindOf("openai")!;
+	await as(async (ctx) => {
+		const provider = await ctx.get(OpenAI.contract, { workspace: h.workspace, thing: login as IdOf<typeof OpenAI> });
+		await provider.setOverride!({ model: ids.model("gpt-5.4"), patch: { contextWindow: 200_000 } }, ctx);
+	});
+	const search = 'return web("search", { queries: ["countries on the Danube"] });';
+	const before = await script(search);
+	assert.match(before.text, /config: .*custom configuration/);
+	assert.equal(requests.length, 0);
+	// The session moves to one of its models and back to its own.
+	const settings = await h.host.registry(SessionSettings, context);
+	const own = settings.value?.known === true ? settings.value.model : null;
+	const holding = await h.host.registry(HeldThings, context);
+	const use = async (model: ModelChoice | null) => {
+		await holding.value!.agent.setModel!({ model }, context);
+		await until(settings, (now) => now?.known === true && now.model?.model === model?.model, context);
+	};
+	await use({ provider: login as ThingId as ProviderId, model: ids.model("gpt-5.4"), thinking: "off" });
+	await use(own);
+	const { value, text } = await script(search);
+	assert.equal(value?.queries[0]?.provider, "openai", text);
+	assert.equal(requests[0]?.key, `Bearer ${KEY}`);
+	assert.deepEqual(
+		requests[0]?.body.tools.map(({ type }) => type),
+		["web_search"],
+	);
+	assert.deepEqual(h.errors, []);
 });
 
 it("keeps a call from overriding a fixed setting", async () => {

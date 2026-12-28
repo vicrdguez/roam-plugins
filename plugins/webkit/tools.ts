@@ -15,7 +15,7 @@ import {
 	type Static,
 	str,
 } from "@earendil-works/pi-roam/v1";
-import { defineDoc, type ToolExecutionApi, type Tx } from "@earendil-works/pi-roam/v1/worker";
+import { defineDoc, type Models, type ToolExecutionApi, type Tx } from "@earendil-works/pi-roam/v1/worker";
 import { type CodeModeTool, defineTool } from "@earendil-works/pi-roam/v1/worker/harness";
 import { Provider, Web } from "./contract.ts";
 import { admit, retrieve, type StoredResults, UNTRUSTED } from "./core/content.ts";
@@ -47,7 +47,7 @@ export interface WebSource {
 	/** The setting in effect; refuses a call of a tool that is no longer given here. */
 	provider(context: Context): Promise<Provider>;
 	/** The OpenAI login a search with `provider` uses in this call, if there is one. */
-	openai(provider: Provider, context: Context): OpenAISession | undefined;
+	openai(provider: Provider, sessionModels: Models, context: Context): OpenAISession | undefined;
 	packages(): Packages;
 	/** The network and the folder for clones, for tests. */
 	readonly http?: HttpClient;
@@ -222,7 +222,7 @@ export function webTools(source: WebSource): CodeModeTool[] {
 		const settings = { ...DEFAULT_LIMITS, provider: setting };
 		const packages = source.packages();
 		// By the setting, never by what the call asks for: only a person chooses to spend an API key.
-		const openai = source.openai(setting, context);
+		const openai = source.openai(setting, api.models, context);
 		const scope: RequestScope = {
 			settings,
 			signal,

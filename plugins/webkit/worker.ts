@@ -33,11 +33,17 @@ export default defineFacet((host) => {
 				if (use === undefined) throw forbidden("webkit: the web tools are no longer given here");
 				return use.provider.value;
 			},
-			openai(provider, context) {
+			openai(provider, sessionModels, context) {
 				const login = loginFor(provider, logins);
 				return login === undefined || workspace === undefined
 					? undefined
-					: openaiSession(login, workspace, async () => loginFor(await source.provider(context), logins), context);
+					: openaiSession(
+							login,
+							workspace,
+							async () => loginFor(await source.provider(context), logins),
+							sessionModels,
+							context,
+						);
 			},
 			packages() {
 				packages ??= createRequire(pluginFile("package.json"))("./packages.js") as Packages;
