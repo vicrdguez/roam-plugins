@@ -35,6 +35,7 @@ function web(
 			provider: "auto",
 			timeoutMs: 60_000,
 			maxResponseBytes: 5_242_880,
+			exaRetryMs: [],
 		},
 		signal: controller.signal,
 		now: () => Date.parse("2026-04-20T12:00:00Z"),

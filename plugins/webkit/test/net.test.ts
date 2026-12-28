@@ -13,6 +13,7 @@ const base: Settings = {
 	provider: "auto",
 	timeoutMs: 5000,
 	maxResponseBytes: 1_000_000,
+	exaRetryMs: [],
 };
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 const isFailure = (kind: string) => (error: unknown) => {
@@ -608,5 +609,16 @@ describe("undici transport", () => {
 		await assert.rejects(connect().request({ url: "http://private.test/" }, signal));
 		await assert.rejects(connect().request({ url: "http://site.test/", maxBytes: 1 }, signal));
 		assert.equal(getEventListeners(signal, "abort").length, 0);
+	});
+});
+
+test("only public IPv6 is reached, and a name's private address isn't told", async () => {
+	for (const host of ["ff02::1", "fec0::1", "100::1", "64:ff9b::7f00:1", "2002:c0a8:0109::1", "::7f00:1"])
+		assert.throws(() => validateUrl(`http://[${host}]/`), isFailure("blocked-url"), host);
+	assert.ok(validateUrl("http://[64:ff9b::808:808]/"));
+	const client = createHttpClient(base, local, { lookup: async () => [{ address: "192.168.1.9", family: 4 }] });
+	await assert.rejects(client.request({ url: "http://intranet.example/" }, new AbortController().signal), (error) => {
+		assert.ok(isFailure("blocked-url")(error));
+		return !String(error).includes("192.168");
 	});
 });

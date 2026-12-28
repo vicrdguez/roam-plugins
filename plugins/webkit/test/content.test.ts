@@ -687,3 +687,10 @@ test("stored OpenAI answers and generated snippets are labelled separately from 
 	assert.match(text, /OpenAI's written answer:\s+Model response\./);
 	assert.match(text, /OpenAI-generated snippet\s+Model words\./);
 });
+
+test("a case-insensitive passage comes from where the match is, whatever lowercasing does to the text's length", () => {
+	const found = findContent(`${"İ".repeat(500)} An apple a day.`, ["APPLE"], "case-insensitive");
+	assert.equal(found.matchCount, 1);
+	assert.match(found.text, /An apple a day/);
+	assert.equal(findContent("a.b axb", ["a.b"], "case-insensitive").matchCount, 1);
+});

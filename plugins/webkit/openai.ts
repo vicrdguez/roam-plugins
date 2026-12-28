@@ -33,8 +33,16 @@ export function loginFor(provider: Provider, held: readonly Login[]): Login | un
 	return chatgpt ?? (provider === "openai" ? usable.at(-1) : undefined);
 }
 
-/** `login` for the searches of one tool call in session `workspace`, whose context is `context`. */
-export function openaiSession(login: Login, workspace: WorkspaceId, context: Context): OpenAISession {
+/**
+ * `login` for the searches of one tool call in session `workspace`, whose context is `context`. `chosen` answers the
+ * login the setting gives now: a person who takes it back stops the requests of a batch that weren't sent yet.
+ */
+export function openaiSession(
+	login: Login,
+	workspace: WorkspaceId,
+	chosen: () => Promise<Login | undefined>,
+	context: Context,
+): OpenAISession {
 	let model: Promise<Model<Api>> | undefined;
 	let usage: Usage | undefined;
 	return {
@@ -45,6 +53,8 @@ export function openaiSession(login: Login, workspace: WorkspaceId, context: Con
 			// Queries run side by side: one lookup serves them all.
 			model ??= searchModel(login, workspace, context);
 			const definition = await model;
+			if ((await chosen())?.thing !== login.thing)
+				throw new WebkitError("config", "The web search setting or its OpenAI login changed during this search.");
 			const { auth, env } = await authorize(login, context);
 			const baseUrl = auth.baseUrl ?? definition.baseUrl;
 			// The login goes only to OpenAI's own API, the one known to run this search.
@@ -57,18 +67,18 @@ export function openaiSession(login: Login, workspace: WorkspaceId, context: Con
 			if (provider === undefined) throw new WebkitError("unsupported", "This Roam has no OpenAI provider.");
 			const models = createModels();
 			models.setProvider(provider);
+			// Whatever comes back is stored and shown, so nothing passes with the credential in it.
+			const secrets = [auth.apiKey, ...Object.values(auth.headers ?? {})];
 			const answer = await models.complete({ ...definition, provider: provider.id, baseUrl }, request, {
 				...options,
+				onProviderStreamEvent: (event, model) =>
+					options.onProviderStreamEvent?.(withoutSecrets(event, secrets), model),
 				...(auth.apiKey === undefined ? {} : { apiKey: auth.apiKey }),
 				...(auth.headers === undefined ? {} : { headers: auth.headers }),
 				...(env === undefined ? {} : { env }),
 			});
 			usage = usage === undefined ? answer.usage : sum(usage, answer.usage);
-			if (answer.errorMessage === undefined) return answer;
-			return {
-				...answer,
-				errorMessage: withoutSecrets(answer.errorMessage, [auth.apiKey, ...Object.values(auth.headers ?? {})]),
-			};
+			return withoutSecrets(answer, secrets);
 		},
 	};
 }
@@ -110,9 +120,13 @@ function isOfficial(baseUrl: string): boolean {
 	return url?.protocol === "https:" && url.host === "api.openai.com";
 }
 
-/** `text` without any of `secrets`: a server or a transport may echo what it was sent. */
-function withoutSecrets(text: string, secrets: readonly (string | null | undefined)[]): string {
-	return secrets.reduce<string>((clean, secret) => (secret ? clean.replaceAll(secret, "[redacted]") : clean), text);
+/** `value`, which is JSON, without any of `secrets`: a server or a transport may echo what it was sent. */
+function withoutSecrets<T>(value: T, secrets: readonly (string | null | undefined)[]): T {
+	const text = JSON.stringify(value);
+	// As JSON spells them inside a string.
+	const found = secrets.flatMap((secret) => (secret ? [JSON.stringify(secret).slice(1, -1)] : []));
+	const clean = found.reduce((rest, secret) => rest.replaceAll(secret, "[redacted]"), text);
+	return clean === text ? value : (JSON.parse(clean) as T);
 }
 
 function sum(a: Usage, b: Usage): Usage {

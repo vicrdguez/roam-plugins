@@ -14,6 +14,7 @@ export const defaults: Settings = {
 	provider: "auto",
 	timeoutMs: 5000,
 	maxResponseBytes: 5_242_880,
+	exaRetryMs: [],
 };
 
 export function reply(

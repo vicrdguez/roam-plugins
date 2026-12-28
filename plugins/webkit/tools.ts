@@ -357,7 +357,7 @@ export function webTools(source: WebSource): CodeModeTool[] {
 				query: opt(int({ min: 0 })),
 				offset: opt(int({ min: 0 })),
 				limit: opt(described(int({ min: 1, max: PAGE_CHARS }), "Characters, 30,000 by default.")),
-				find: opt(arr(str({ min: 1, max: 500 }), { min: 1, max: 10 })),
+				find: opt(arr(str({ min: 1, max: 500, pattern: "\\S" }), { min: 1, max: 10 })),
 				match: opt(
 					described(oneOf("exact", "case-insensitive", "fuzzy"), "For find; case-insensitive by default."),
 				),
@@ -366,6 +366,8 @@ export function webTools(source: WebSource): CodeModeTool[] {
 			replay: "safe",
 			execute: async (args, api, context) => {
 				await source.provider(context);
+				if (args.match !== undefined && args.find === undefined)
+					return failed("config: match says how to find; give find too.");
 				try {
 					const { text, truncated, nextOffset } = await api.commit(
 						async (tx) =>

@@ -8,7 +8,7 @@ import { Web } from "./contract.ts";
 import type { Packages } from "./core/packages.ts";
 import { type Login, loginFor, openaiSession } from "./openai.ts";
 import { webkit } from "./plugin.ts";
-import { webTools } from "./tools.ts";
+import { type WebSource, webTools } from "./tools.ts";
 
 export default defineFacet((host) => {
 	contribute(host, webkit.id("tools"), (self) => {
@@ -18,7 +18,7 @@ export default defineFacet((host) => {
 		let nearest: HeldThing<typeof Web> | undefined;
 		// Loaded as a real module, not bundled (see packages.js).
 		let packages: Packages | undefined;
-		const tools = webTools({
+		const source: WebSource = {
 			async provider(context) {
 				const held = nearest;
 				// A link down for a moment says nothing about access.
@@ -37,13 +37,14 @@ export default defineFacet((host) => {
 				const login = loginFor(provider, logins);
 				return login === undefined || workspace === undefined
 					? undefined
-					: openaiSession(login, workspace, context);
+					: openaiSession(login, workspace, async () => loginFor(await source.provider(context), logins), context);
 			},
 			packages() {
 				packages ??= createRequire(pluginFile("package.json"))("./packages.js") as Packages;
 				return packages;
 			},
-		});
+		};
+		const tools = webTools(source);
 		thingHarness(self, ModelProvider, (held) => {
 			logins = held;
 			return {};

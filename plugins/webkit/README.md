@@ -10,12 +10,13 @@ Open **Settings → Web access** to choose for the whole Pi, or override it in a
 | --- | --- |
 | **Automatic** (default) | Uses your ChatGPT sign-in when the session has one, and Exa when it doesn't or when ChatGPT fails. |
 | **OpenAI** | Uses the session's OpenAI model provider only. A ChatGPT sign-in comes first. An API key works too, and OpenAI bills it for each search. |
-| **Exa** | Uses Exa's free search without an account. It limits how often you can search. |
+| **Exa** | Uses Exa's free search without an account. It limits how often you can search, so Webkit waits a few seconds and tries again before giving up. |
 
 To add a ChatGPT sign-in, add an **OpenAI** model provider in Settings and choose **Sign in with ChatGPT**. The session itself can run on any model.
 
 - OpenAI's search is a model call. It counts against your ChatGPT usage, takes longer than Exa, and answers in its own words with sources. Webkit picks the newest small model your account offers.
 - An OpenAI provider with a custom address, header or model configuration isn't used. Neither is the separate **OpenAI Codex** provider.
+- Changing the setting stops searches that haven't been sent yet, even within one call.
 - When Exa answered because ChatGPT failed, the result's `fallback` says why.
 
 ## Tools

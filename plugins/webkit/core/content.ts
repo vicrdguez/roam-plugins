@@ -70,16 +70,13 @@ function editDistanceWithin(left: string, right: string, maximum: number): boole
 const fuzzyLimit = (token: string) => (token.length >= 9 ? 2 : token.length >= 5 ? 1 : 0);
 
 function literalMatches(text: string, query: string, caseInsensitive: boolean): Match[] {
-	const haystack = caseInsensitive ? text.toLocaleLowerCase() : text;
-	const needle = caseInsensitive ? query.toLocaleLowerCase() : query;
-	const matches: Match[] = [];
-	for (
-		let start = haystack.indexOf(needle);
-		start >= 0;
-		start = haystack.indexOf(needle, start + Math.max(needle.length, 1))
-	)
-		matches.push({ query, start, end: start + query.length });
-	return matches;
+	// Matched on the text itself: a lowercased copy can be longer, and its positions point elsewhere.
+	const pattern = new RegExp(query.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&"), caseInsensitive ? "giu" : "gu");
+	return [...text.matchAll(pattern)].map((match) => ({
+		query,
+		start: match.index,
+		end: match.index + match[0].length,
+	}));
 }
 
 function fuzzyMatches(text: string, query: string): Match[] {

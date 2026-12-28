@@ -36,11 +36,13 @@ export function failureOf(error: unknown, signal?: AbortSignal): Failure {
 	if (error instanceof WebkitError) return error.failure;
 	return { kind: "network", message: "The web request failed." };
 }
-export const DEFAULT_LIMITS = { timeoutMs: 60_000, maxResponseBytes: 5_242_880 };
+export const DEFAULT_LIMITS = { timeoutMs: 60_000, maxResponseBytes: 5_242_880, exaRetryMs: [2000, 4000] };
 export interface Settings {
 	provider: Provider;
 	timeoutMs: number;
 	maxResponseBytes: number;
+	/** How long to wait before each new try when Exa's free search is over its limit. */
+	exaRetryMs: readonly number[];
 }
 export interface HttpRequest {
 	url: string;

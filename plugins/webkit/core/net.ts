@@ -250,7 +250,7 @@ async function openTransport(
 function assertPublic(address: string, host: string): void {
 	const version = isIP(address);
 	if (version === 4 ? isBlockedIPv4(address) : version === 6 ? isBlockedIPv6(address) : true)
-		throw blocked(`Blocked internal address for ${host}: ${address}.`);
+		throw blocked(`Blocked internal address for ${host}.`);
 }
 
 function isBlockedIPv4(address: string): boolean {
@@ -273,15 +273,17 @@ function isBlockedIPv4(address: string): boolean {
 function isBlockedIPv6(address: string): boolean {
 	const groups = parseIPv6(address);
 	if (!groups) return true;
-	const first = groups[0] ?? 0;
-	if (groups.every((group) => group === 0)) return true;
-	if (groups.slice(0, 7).every((group) => group === 0) && groups[7] === 1) return true;
-	if ((first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80) return true;
-	if (groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xffff) {
-		const [high = 0, low = 0] = groups.slice(6);
-		return isBlockedIPv4([high >> 8, high & 0xff, low >> 8, low & 0xff].join("."));
-	}
-	return false;
+	const [first = 0, second = 0, third = 0] = groups;
+	const embedded = (high: number, low: number) =>
+		isBlockedIPv4([high >> 8, high & 0xff, low >> 8, low & 0xff].join("."));
+	const [high = 0, low = 0] = groups.slice(6);
+	const middle = (from: number, to: number) => groups.slice(from, to).every((group) => group === 0);
+	// An IPv4 address in IPv6 clothes: mapped, or translated by a NAT64 network, or 6to4.
+	if (middle(0, 5) && groups[5] === 0xffff) return embedded(high, low);
+	if (first === 0x64 && second === 0xff9b && middle(2, 6)) return embedded(high, low);
+	if (first === 0x2002) return embedded(second, third);
+	// Everything else public is global unicast, 2000::/3.
+	return (first & 0xe000) !== 0x2000;
 }
 
 function parseIPv6(address: string): number[] | null {

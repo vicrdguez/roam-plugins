@@ -1,3 +1,4 @@
+import { setTimeout } from "node:timers/promises";
 import {
 	type ErrorKind,
 	type HttpResponse,
@@ -203,7 +204,21 @@ function mcpPayload(body: string): unknown {
 	return json(text);
 }
 
+/** Exa's free search often refuses a request and takes the same one seconds later, so a short limit is waited out. */
 export async function searchExa(query: string, controls: SearchControls, scope: RequestScope): Promise<SearchHit[]> {
+	for (const wait of scope.settings.exaRetryMs) {
+		try {
+			return await searchOnce(query, controls, scope);
+		} catch (error) {
+			if (!(error instanceof WebkitError) || error.failure.kind !== "quota") throw error;
+			if ((error.failure.retryAfterMs ?? 0) > wait) throw error;
+			await setTimeout(wait, undefined, { signal: scope.signal });
+		}
+	}
+	return searchOnce(query, controls, scope);
+}
+
+async function searchOnce(query: string, controls: SearchControls, scope: RequestScope): Promise<SearchHit[]> {
 	const includeDomains = controls.domainFilter.filter((domain) => !domain.startsWith("-"));
 	const excludeDomains = controls.domainFilter
 		.filter((domain) => domain.startsWith("-"))

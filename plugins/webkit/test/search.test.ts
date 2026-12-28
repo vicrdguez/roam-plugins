@@ -18,6 +18,7 @@ const defaults: Settings = {
 	provider: "auto",
 	timeoutMs: 1000,
 	maxResponseBytes: 100000,
+	exaRetryMs: [],
 };
 const request: SearchRequest = {
 	queries: ["tau durability"],

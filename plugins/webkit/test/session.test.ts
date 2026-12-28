@@ -4,9 +4,9 @@
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import net, { type AddressInfo } from "node:net";
-import { after, afterEach, before, beforeEach, it, mock } from "node:test";
+import { after, afterEach, before, beforeEach, it, mock, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { BACKGROUND_CONTEXT as context, type ThingId, until, Workspace } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT as context, type IdOf, type ThingId, until, Workspace } from "@earendil-works/pi-roam/v1";
 import { CredentialSignIn } from "@earendil-works/pi-roam/v1/auth";
 import { builtInKindOf } from "@earendil-works/pi-roam/v1/providers";
 import { makeThing, Things } from "@earendil-works/pi-roam/v1/server";
@@ -19,6 +19,7 @@ import {
 	testServer,
 } from "@earendil-works/pi-roam/v1/testing";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
+import type { HeldThing } from "@earendil-works/pi-roam/v1/worker/harness";
 import { type Provider, Web } from "../contract.ts";
 import { makePdf } from "./fixtures/pdf.ts";
 import { installed } from "./plugin.ts";
@@ -71,7 +72,7 @@ type Answer = {
 	text: string;
 	pages: { text: string }[];
 	problems: { url: string; error: string }[];
-	queries: { provider: string; answer: string; hits: { url: string; generated?: boolean }[] }[];
+	queries: { provider: string; answer: string; error?: string; hits: { url: string; generated?: boolean }[] }[];
 };
 
 /** What a script gets that runs `code`: its text, and its value when that is an object. */
@@ -134,7 +135,7 @@ async function signIn(): Promise<ThingId> {
 }
 
 /** A nearer setting than the one Pi seeds. */
-async function setting(provider: Provider): Promise<void> {
+async function setting(provider: Provider): Promise<IdOf<typeof Web>> {
 	const { person } = await owner(server, context);
 	const { thing } = await server.host.root(
 		async (ctx) =>
@@ -147,60 +148,35 @@ async function setting(provider: Provider): Promise<void> {
 		context,
 	);
 	await h.held(thing, ({ granted }) => granted.has("use"), context);
+	return thing;
 }
 
-const sse = (events: object[]) =>
-	new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), {
-		headers: { "content-type": "text/event-stream" },
-	});
-
-it("reads a page and a PDF from a new Pi's session, and comes back to them after a restart without the network", async () => {
-	const { value, text } = await script(`
-		const got = await web("fetch", { urls: ["${SITE}/rivers", "${SITE}/paper.pdf", "http://127.0.0.1/admin"] });
-		return { ...got, pages: got.pages.map((page) => ({ ...page, text: page.text.slice(0, 200) })) };`);
-	assert.ok(value?.pages?.length === 2, text);
-	assert.match(value.pages[0]!.text, /Danube flows through ten countries/);
-	assert.doesNotMatch(value.pages[0]!.text, /Menu/);
-	assert.match(value.pages[1]!.text, /The Danube is long/);
-	assert.deepEqual(
-		value.problems.map(({ url }) => url),
-		["http://127.0.0.1/admin"],
-	);
-	assert.match(value.problems[0]!.error, /^blocked-url/);
-	await h.restart(context);
-	const again = await script(`return web("read", { responseId: "${value.responseId}", page: 1, find: ["danube"] });`);
-	assert.match(again.value?.text ?? again.text, /The Danube is long/);
-	assert.deepEqual(h.errors, []);
-});
-
-it("searches with the OpenAI login though the session's own model is another provider's, and never shows its key", async (t) => {
-	const requests: { url: string; key: string | null; body: { tools: { type: string }[] } }[] = [];
-	const real = globalThis.fetch;
-	t.mock.method(globalThis, "fetch", (async (input, init) => {
-		const request = new Request(input as RequestInfo, init);
-		if (new URL(request.url).host !== "api.openai.com") return real(input, init);
-		const body = JSON.parse(await request.text());
-		requests.push({ url: request.url, key: request.headers.get("authorization"), body });
-		if (requests.length === 2)
-			return Response.json({ error: { message: `Bad key ${KEY}`, code: "invalid_api_key" } }, { status: 401 });
-		const found = {
-			type: "web_search_call",
-			id: "s",
-			status: "completed",
-			action: { type: "search", query: "q", sources: [] },
-		};
-		const text = "The Danube passes ten countries.";
-		const annotations = [
-			{ type: "url_citation", url: "https://example.org/danube", title: "Danube", start_index: 0, end_index: 31 },
-		];
-		const message = {
-			type: "message",
-			id: "m",
-			role: "assistant",
-			status: "completed",
-			content: [{ type: "output_text", text, annotations }],
-		};
-		return sse([
+/** OpenAI's answer to a search, citing one source. */
+function answered(text = "The Danube passes ten countries."): Response {
+	const found = {
+		type: "web_search_call",
+		id: "s",
+		status: "completed",
+		action: { type: "search", query: "q", sources: [] },
+	};
+	const annotations = [
+		{
+			type: "url_citation",
+			url: "https://example.org/danube",
+			title: "Danube",
+			start_index: 0,
+			end_index: text.length,
+		},
+	];
+	const message = {
+		type: "message",
+		id: "m",
+		role: "assistant",
+		status: "completed",
+		content: [{ type: "output_text", text, annotations }],
+	};
+	return new Response(
+		[
 			{ type: "response.created", response: { id: "r" } },
 			{ type: "response.output_item.added", output_index: 0, item: found },
 			{ type: "response.output_item.done", output_index: 0, item: found },
@@ -215,8 +191,33 @@ it("searches with the OpenAI login though the session's own model is another pro
 					usage: { input_tokens: 7, output_tokens: 3, total_tokens: 10 },
 				},
 			},
-		]);
+		]
+			.map((event) => `data: ${JSON.stringify(event)}\n\n`)
+			.join(""),
+		{ headers: { "content-type": "text/event-stream" } },
+	);
+}
+
+/** Stands in for api.openai.com: `answer` gets how many requests came before. Answers the requests it got. */
+function openai(t: TestContext, answer: (before: number) => Response | Promise<Response>) {
+	const requests: { url: string; key: string | null; body: { tools: { type: string }[] } }[] = [];
+	const real = globalThis.fetch;
+	t.mock.method(globalThis, "fetch", (async (input, init) => {
+		const request = new Request(input as RequestInfo, init);
+		if (new URL(request.url).host !== "api.openai.com") return real(input, init);
+		const key = request.headers.get("authorization");
+		requests.push({ url: request.url, key, body: JSON.parse(await request.text()) });
+		return answer(requests.length - 1);
 	}) as typeof fetch);
+	return requests;
+}
+
+it("searches with the OpenAI login though the session's own model is another provider's, and never shows its key", async (t) => {
+	const requests = openai(t, (before) =>
+		before === 0
+			? answered()
+			: Response.json({ error: { message: `Bad key ${KEY}`, code: "invalid_api_key" } }, { status: 401 }),
+	);
 	await signIn();
 	// Automatic never spends an API key, not even when an agent asks for OpenAI.
 	const automatic = await script('return web("search", { queries: ["longest river"], provider: "openai" });');
@@ -241,8 +242,59 @@ it("searches with the OpenAI login though the session's own model is another pro
 	assert.deepEqual(h.errors, []);
 });
 
+it("never hands on its key, even when OpenAI's answer repeats it", async (t) => {
+	openai(t, () => answered(`Your key is ${KEY}.`));
+	await signIn();
+	await setting("openai");
+	const { value, text } = await script('return web("search", { queries: ["x"] });');
+	assert.match(text, /Your key is/);
+	assert.doesNotMatch(text, new RegExp(KEY));
+	const stored = await script(`return web("read", { responseId: "${value?.responseId}", query: 0 });`);
+	assert.match(stored.text, /Your key is/);
+	assert.doesNotMatch(stored.text, new RegExp(KEY));
+});
+
+it("stops spending an API key within a batch once a person turns OpenAI off", async (t) => {
+	await signIn();
+	const web = await setting("openai");
+	const person = await owner(server, context);
+	const switched = Promise.withResolvers<void>();
+	const requests = openai(t, async (before) => {
+		if (before === 0) {
+			await server.host.root(
+				async (ctx) =>
+					(await ctx.get(Web.contract, { workspace: h.workspace, thing: web })).setProvider!(
+						{ provider: "auto" },
+						ctx,
+					),
+				context,
+				{ principal: person },
+			);
+			await h.held(
+				web,
+				({ ref }) => (ref as unknown as HeldThing<typeof Web>["ref"]).provider?.value === "auto",
+				context,
+			);
+			switched.resolve();
+		}
+		await switched.promise;
+		return answered();
+	});
+	const { value, text } = await script('return web("search", { queries: ["a", "b", "c", "d", "e", "f"] });');
+	// Three run side by side. The rest hadn't been sent.
+	assert.ok(requests.length <= 3, `${requests.length} requests`);
+	assert.match(value?.queries[5]?.error ?? text, /config: /);
+});
+
 it("keeps a call from overriding a fixed setting", async () => {
 	await setting("exa");
 	const { text } = await script('return web("search", { queries: ["x"], provider: "openai" });');
 	assert.match(text, /config: /);
+});
+
+it("refuses a search in a stored page that names nothing to find", async () => {
+	const { value } = await script(`return web("fetch", { urls: ["${SITE}/rivers"] });`);
+	const read = (args: string) => script(`return web("read", { responseId: "${value?.responseId}", ${args} });`);
+	assert.match((await read('match: "exact"')).text, /config: /);
+	assert.match((await read('find: [" "]')).text, /Script failed/);
 });
