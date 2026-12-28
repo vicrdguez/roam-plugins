@@ -1,0 +1,9 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "vicrdguez.webkit",
+	"version": "0.1.0",
+	"title": "Webkit",
+	"description": "Web search, page reading and source checks for agents. Searches with your ChatGPT sign-in, or with Exa without a key.",
+	"icon": "public",
+	"requires": ["pi.harness", "pi.providers", "pi.things"]
+}

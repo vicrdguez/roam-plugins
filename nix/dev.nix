@@ -8,16 +8,19 @@ let
   nodejs = pkgs.nodejs_26;
 
   # package-lock.json decides every npm package. Nix fetches them by its hashes.
-  modules = pkgs.importNpmLock.buildNodeModules {
-    inherit nodejs;
-    npmRoot = lib.fileset.toSource {
-      inherit root;
-      fileset = lib.fileset.unions [
-        (root + "/package.json")
-        (root + "/package-lock.json")
-      ];
+  modules =
+    dir:
+    pkgs.importNpmLock.buildNodeModules {
+      inherit nodejs;
+      npmRoot = root + "/${dir}";
+      # Roam supplies the plugin's peer dependencies.
+      derivationArgs = lib.optionalAttrs (dir != ".") {
+        npmFlags = [
+          "--legacy-peer-deps"
+          "--ignore-scripts"
+        ];
+      };
     };
-  };
   tools = [
     nodejs
     pkgs.nixfmt
@@ -27,21 +30,40 @@ let
   ];
   # A copy, not a link: Pi Roam's plugin builds are many times slower when packages resolve into /nix/store,
   # and Skiff's tests then time out.
-  install = ''
-    if [ "$(cat node_modules/.from-flake 2>/dev/null)" != "${modules}" ]; then
-      if [ -e node_modules ] && [ ! -e node_modules/.from-flake ]; then
-        echo "node_modules didn't come from this flake. Remove it and run this again." >&2
-        exit 1
-      fi
-      echo "Installing npm packages from the flake (after a change to package-lock.json)" >&2
-      copy="$(mktemp -d node_modules.XXXXXX)"
-      cp -R ${modules}/node_modules/. "$copy"
-      chmod -R u+w "$copy"
-      echo "${modules}" > "$copy/.from-flake"
-      rm -rf node_modules
-      mv "$copy" node_modules
-    fi
-  '';
+  install =
+    names:
+    let
+      dirs = [
+        "."
+      ]
+      ++ lib.filter (dir: builtins.pathExists (root + "/${dir}/package-lock.json")) (
+        map (name: "plugins/${name}") names
+      );
+    in
+    ''
+      install_modules() {
+        local dest="$1/node_modules" src="$2" copy
+        if [ "$(cat "$dest/.from-flake" 2>/dev/null)" = "$src" ]; then return; fi
+        if [ -e "$dest" ] && [ ! -e "$dest/.from-flake" ]; then
+          echo "$dest didn't come from this flake. Remove it and run this again." >&2
+          exit 1
+        fi
+        echo "Installing $dest from the flake" >&2
+        copy="$(mktemp -d "$dest.XXXXXX")"
+        cp -R "$src/node_modules/." "$copy"
+        chmod -R u+w "$copy"
+        echo "$src" > "$copy/.from-flake"
+        if [ -e "$dest" ]; then
+          mv -T --exchange "$copy" "$dest"
+          rm -rf "$copy"
+        else
+          mv -T "$copy" "$dest"
+        fi
+      }
+      ${lib.concatMapStringsSep "\n" (
+        dir: "install_modules ${lib.escapeShellArg dir} ${modules dir}"
+      ) dirs}
+    '';
 
   # The same steps for a checkout and for `nix flake check`, on the plugin in $1.
   checkOne = ''
@@ -76,7 +98,7 @@ let
       runtimeInputs = tools;
       text = ''
         cd "$(git rev-parse --show-toplevel)"
-        ${install}
+        ${install plugins}
         export PATH="$PWD/node_modules/.bin:$PATH"
         if [ "$#" -eq 0 ]; then
           set -- ${lib.escapeShellArgs plugins}
@@ -112,7 +134,7 @@ let
         cd source
         export HOME="$TMPDIR/home"
         mkdir -p "$HOME"
-        ${install}
+        ${install [ plugin ]}
         export PATH="$PWD/node_modules/.bin:$PATH"
         ${checkOne}
         ${testOne}
@@ -142,7 +164,16 @@ in
       runtimeInputs = tools;
       text = ''
         cd "$(git rev-parse --show-toplevel)"
-        npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+        lock() {
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund "$@"
+        }
+        lock
+        for manifest in plugins/*/package.json; do
+          count=$(node -p 'Object.keys(require("./" + process.argv[1]).dependencies ?? {}).length' "$manifest")
+          if [ "$count" -gt 0 ]; then
+            lock --prefix "$(dirname "$manifest")" --legacy-peer-deps
+          fi
+        done
       '';
     };
   };
@@ -160,9 +191,11 @@ in
     shellHook = ''
       repo="$(git rev-parse --show-toplevel)"
       (
+        set -e
         cd "$repo"
-        ${install}
-      ) || exit 1
+        ${install plugins}
+      )
+      if [ "$?" != 0 ]; then exit 1; fi
       # Last, so `pi-roam` stays the installed Pi's command and not the test kit's.
       export PATH="$PATH:$repo/node_modules/.bin"
     '';

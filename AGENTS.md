@@ -11,13 +11,13 @@ nix run .#check -- skiff   # types, lint and Roam's plugin rules
 nix run .#test -- skiff    # server tests, then page tests
 nix run .#fmt -- skiff     # format
 nix flake check -L         # everything, in a clean copy
-nix run .#lock             # update package-lock.json after editing package.json
+nix run .#lock             # update the root and plugin locks after editing package.json
 ```
 
 Leave out `-- skiff` to cover every plugin. `nix develop` opens a shell with the tools.
 
 - While you work, run `check` and `test` for the plugin you changed. Run `nix flake check -L` before a release.
-- `nix flake check` sees only files git tracks. `git add` new files first, or it fails on them while `check` passes.
+- The flake sees only files git tracks. `git add` new files, including lockfiles, before running checks.
 - `check` warns that `devDependencies` has no `@earendil-works/pi-roam`. That is expected: the root `package.json` has it.
 - The commands copy the npm packages into `node_modules`. Don't replace the copy with a link to `/nix/store`: Roam's plugin builds become so slow that tests time out.
 
@@ -67,4 +67,4 @@ After a version bump the running Pi can show "needs install". For a plugin witho
 
 - **No npm `workspaces`.** npm would move a plugin's dependencies to the root, and Roam refuses to build a plugin installed by its folder when they are outside it.
 - **No `.npmrc`.** Roam refuses a git source that has one.
-- **Runtime dependencies** must be real files in the plugin's own `node_modules`. No plugin has any yet, and the flake doesn't install them. Extend `install` in `nix/dev.nix` with the first one.
+- **Runtime dependencies** must be real files in the plugin's own `node_modules`. Pin them in the plugin's `package.json`, run `nix run .#lock` and commit its `package-lock.json`. The flake installs them without Roam (a peer dependency).
