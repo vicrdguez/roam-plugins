@@ -1,6 +1,6 @@
 # Skiff releases
 
-## Unreleased
+## [0.3.0]
 
 - **Accept & build** resumes the approved plan in the same objective. **Finish** closes reports and results. Existing cards keep their original behavior.
 - An earlier question no longer suppresses a new revision reminder.

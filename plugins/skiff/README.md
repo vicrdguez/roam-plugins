@@ -6,7 +6,7 @@ Skiff is an opt-in Pi Roam plugin. Use the session, model, permissions and check
 
 ## Try it in one project
 
-1. In **Plugins → Add plugin**, add this folder by its absolute path. Alternatively, with Pi Roam running, run `pi-roam plugin install "$PWD"` from the repository root. Apply the pending change in Pi Roam. Installing leaves Skiff off.
+1. In **Plugins → Add plugin**, add this folder by its absolute path. Alternatively, with Pi Roam running, run `pi-roam plugin install "$PWD/plugins/skiff"` from the repository root. Apply the pending change in Pi Roam. Installing leaves Skiff off.
 2. In the project's **Settings → Agent tools → Skiff**, choose **Override here**, enable **Work with Skiff** and save. A session can override or disable it again. Only a person with Admin can configure it. Leave Global off to keep other projects unchanged.
 3. Start a normal Coding session. Try “How does this service handle retries?” Then “Propose a retry policy for review. Build it when I accept.” For a design without implementation, say “Design only.”
 
@@ -63,17 +63,15 @@ Resolve outstanding requests before disabling Skiff: the switch withdraws capabi
 
 ## Develop
 
-The Nix flake pins Node and npm. The lockfile pins the development SDK and test tools. No global Node installation is needed.
+Run these from anywhere in the repository. Nix provides Node, the development SDK and the test tools.
 
 ```sh
-nix develop
-npm ci --ignore-scripts
-npm run check       # TypeScript, Biome, Roam plugin validation
-npm test            # disposable Roam servers, scripted models and workers
-npm run test:page   # request cards, Inbox sheets and Settings on page stand-ins
+nix run .#check -- skiff   # TypeScript, Biome, Roam plugin validation
+nix run .#test -- skiff    # disposable Roam servers with scripted models, then page stand-ins
+nix run .#fmt -- skiff     # Roam's Biome rules
 ```
 
-`npm run format` applies Roam's Biome rules. Start changes with [how the agreement could fail](test/failures.md). Tests don't use your running Pi or a paid model. The npm development SDK is 1.11.0; 1.10.0 was not in the npm registry. The tests also ran against the installed 1.10.0 distribution.
+Start changes with [how the agreement could fail](test/failures.md). Tests don't use your running Pi or a paid model. The development SDK is 1.11.0; 1.10.0 was not in the npm registry. The repository's `AGENTS.md` covers releases.
 
 ## Origins
 
