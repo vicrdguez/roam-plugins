@@ -73,6 +73,6 @@ nix run .#fmt -- skiff     # Roam's Biome rules
 
 Start changes with [how the agreement could fail](test/failures.md). Tests don't use your running Pi or a paid model. The development SDK is 1.11.0; 1.10.0 was not in the npm registry. The repository's `AGENTS.md` covers releases.
 
-## Origins
+## License and origins
 
-Adapted from [Víctor R. Rodríguez's Skiff in Tau, e2de256](https://github.com/vicrdguez/tau/tree/e2de256787f2b0cd4f05da740c78b987a62c8540/extensions/skiff) ([MIT notice](LICENSE-tau)). Parts of the principles and guides derive from [pstack](https://github.com/backnotprop/pstack) ([MIT notice](LICENSE-pstack)). The module guidance also draws on Matt Pocock's [Codebase Design](https://github.com/mattpocock/skills/blob/main/skills/engineering/codebase-design/SKILL.md).
+Skiff is under the [MIT license](LICENSE). Adapted from [Víctor R. Rodríguez's Skiff in Tau, e2de256](https://github.com/vicrdguez/tau/tree/e2de256787f2b0cd4f05da740c78b987a62c8540/extensions/skiff) ([MIT notice](LICENSE-tau)). Parts of the principles and guides derive from [pstack](https://github.com/backnotprop/pstack) ([MIT notice](LICENSE-pstack)). The module guidance also draws on Matt Pocock's [Codebase Design](https://github.com/mattpocock/skills/blob/main/skills/engineering/codebase-design/SKILL.md).

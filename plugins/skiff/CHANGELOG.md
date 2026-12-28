@@ -1,5 +1,9 @@
 # Skiff releases
 
+## Unreleased
+
+- Skiff is under the MIT license.
+
 ## [0.3.0]
 
 - **Accept & build** resumes the approved plan in the same objective. **Finish** closes reports and results. Existing cards keep their original behavior.

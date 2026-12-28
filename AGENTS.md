@@ -43,7 +43,7 @@ Sessions in one checkout share its files and branch. Use a git worktree to work 
    ```sh
    rm plugins/hello/biome.json plugins/hello/.gitignore
    ```
-   In `plugins/hello/package.json`, delete `scripts` and `devDependencies`, set `name` to `@vicrdguez/roam-hello` and add `"private": true`.
+   In `plugins/hello/package.json`, delete `scripts` and `devDependencies`, set `name` to `@vicrdguez/roam-hello`, and add `"private": true` and `"license": "MIT"`. Copy the root `LICENSE` into `plugins/hello/`: people install the folder alone. Material under another license, such as a font, keeps its own license file beside it.
 3. Replace the starter counter with the plugin, and the Develop section of its README with the commands above.
 4. `git add plugins/hello`, then run `fmt`, `check` and `test` for it. The flake finds the plugin by its folder.
 
