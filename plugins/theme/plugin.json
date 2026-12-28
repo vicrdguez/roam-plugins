@@ -1,0 +1,7 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "vicrdguez.theme",
+	"version": "1.0.0",
+	"title": "Theme",
+	"description": "Personal look for Roam. Aile for controls and prompts, Etoile for replies and documents, and Iosevka for code on the configured account."
+}
