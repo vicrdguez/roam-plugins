@@ -2,8 +2,9 @@
 # Test the designs in disposable plugin roots. Never run patch in the checkout.
 set -eu
 here=$(CDPATH='' cd "$(dirname "$0")" && pwd)
-root=$(CDPATH='' cd "$here/../.." && pwd)
-[ -d "$root/node_modules/@earendil-works/pi-roam" ] || { echo 'Run npm ci --ignore-scripts first.' >&2; exit 1; }
+# The old commit has Skiff at the repository root, where the shared packages also are.
+root=$(git -C "$here" rev-parse --show-toplevel)
+[ -d "$root/node_modules/@earendil-works/pi-roam" ] || { echo 'Run this inside nix develop.' >&2; exit 1; }
 work=$(mktemp -d "${TMPDIR:-/tmp}/skiff-design.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 cd "$root"

@@ -146,12 +146,15 @@ in
       '';
     };
   };
-  checks = lib.genAttrs plugins isolated // {
-    nix = pkgs.runCommand "check-nix" { nativeBuildInputs = [ pkgs.nixfmt ]; } ''
-      nixfmt --check ${root + "/flake.nix"} ${root + "/nix"}/*.nix
-      touch "$out"
-    '';
-  };
+  # Prefixed, so no plugin's folder name can replace another check.
+  checks =
+    lib.mapAttrs' (name: lib.nameValuePair "plugin-${name}") (lib.genAttrs plugins isolated)
+    // {
+      nix = pkgs.runCommand "check-nix" { nativeBuildInputs = [ pkgs.nixfmt ]; } ''
+        nixfmt --check ${root + "/flake.nix"} ${root + "/nix"}/*.nix
+        touch "$out"
+      '';
+    };
   shell = pkgs.mkShellNoCC {
     packages = tools;
     shellHook = ''
