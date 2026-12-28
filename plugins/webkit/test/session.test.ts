@@ -2,8 +2,10 @@
 // and real sockets. Only the far ends are stand-ins: api.openai.com (fetch) and the web (a local server that every
 // connection is led to, since the plugin rightly refuses to connect to this machine).
 import assert from "node:assert/strict";
+import { readFile, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import net, { type AddressInfo } from "node:net";
+import { join } from "node:path";
 import { after, afterEach, before, beforeEach, it, mock, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
@@ -211,7 +213,7 @@ function answered(text = "The Danube passes ten countries."): Response {
 
 /** Stands in for api.openai.com: `answer` gets how many requests came before. Answers the requests it got. */
 function openai(t: TestContext, answer: (before: number) => Response | Promise<Response>) {
-	const requests: { url: string; key: string | null; body: { tools: { type: string }[] } }[] = [];
+	const requests: { url: string; key: string | null; body: { model: string; tools: { type: string }[] } }[] = [];
 	const real = globalThis.fetch;
 	t.mock.method(globalThis, "fetch", (async (input, init) => {
 		const request = new Request(input as RequestInfo, init);
@@ -297,12 +299,18 @@ it("stops spending an API key within a batch once a person turns OpenAI off", as
 	assert.match(value?.queries[5]?.error ?? text, /config: /);
 });
 
-it("searches through a login with a configuration of its own once the session has used one of its models", async (t) => {
+/**
+ * A session with Roam's own provider code and real model choices, whose OpenAI login has a changed context window, as
+ * `plugin` is installed there. Answers the login and the requests OpenAI gets.
+ */
+async function configuredLogin(t: TestContext, plugin: string) {
 	// Roam's own provider code, which sends a configured provider's requests, and the session's real model choices.
 	await h.close(context);
+	await server.close(context);
+	server = await testServer({ plugins: [plugin, OPENAI_KIND, TEST_MODEL_PROVIDER] }, context);
 	h = await testHarness(
 		server,
-		{ plugins: [plugin.path, builtInPlugin("providers"), builtInPlugin("mentions")], settings: "agent thing" },
+		{ plugins: [plugin, builtInPlugin("providers"), builtInPlugin("mentions")], settings: "agent thing" },
 		context,
 	);
 	const requests = openai(t, () => answered());
@@ -316,9 +324,30 @@ it("searches through a login with a configuration of its own once the session ha
 		const provider = await ctx.get(OpenAI.contract, { workspace: h.workspace, thing: login as IdOf<typeof OpenAI> });
 		await provider.setOverride!({ model: ids.model("gpt-5.4"), patch: { contextWindow: 200_000 } }, ctx);
 	});
-	const search = 'return web("search", { queries: ["countries on the Danube"] });';
-	const before = await script(search);
-	assert.match(before.text, /config: .*custom configuration/);
+	return { login, requests };
+}
+const danube = 'return web("search", { queries: ["countries on the Danube"] });';
+
+it("searches with a small model through a login with a configuration, in a session that never used it", async (t) => {
+	const { requests } = await configuredLogin(t, plugin.path);
+	const { value, text } = await script(danube);
+	assert.equal(value?.queries[0]?.provider, "openai", text);
+	assert.match(requests[0]?.body.model ?? "", /-luna$/);
+	assert.equal(requests[0]?.key, `Bearer ${KEY}`);
+	assert.deepEqual(h.errors, []);
+});
+
+it("still searches with a model the session has used once a Roam update takes the internal lookup away", async (t) => {
+	// The plugin built against a name this Roam doesn't serve, as after such an update.
+	const updated = await installed();
+	t.after(() => updated.remove());
+	const file = join(updated.path, "roam-internal.ts");
+	const source = await readFile(file, "utf8");
+	assert.ok(source.includes('"worker-definitions"'));
+	await writeFile(file, source.replace('"worker-definitions"', '"worker-definitions-moved"'));
+	const { login, requests } = await configuredLogin(t, updated.path);
+	const before = await script(danube);
+	assert.match(before.text, /config: .*model this session has used/);
 	assert.equal(requests.length, 0);
 	// The session moves to one of its models and back to its own.
 	const settings = await h.host.registry(SessionSettings, context);
@@ -330,7 +359,7 @@ it("searches through a login with a configuration of its own once the session ha
 	};
 	await use({ provider: login as ThingId as ProviderId, model: ids.model("gpt-5.4"), thinking: "off" });
 	await use(own);
-	const { value, text } = await script(search);
+	const { value, text } = await script(danube);
 	assert.equal(value?.queries[0]?.provider, "openai", text);
 	assert.equal(requests[0]?.key, `Bearer ${KEY}`);
 	assert.deepEqual(

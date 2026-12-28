@@ -2,10 +2,10 @@
 //
 // Roam's shared model layer (the harness's Models) sends only chat models this session has used, so a session on another
 // provider could never search with it. This uses the model provider's own contract instead: ask it to authorize one
-// request, send that request with pi-ai's OpenAI provider, keep nothing. That contract refuses a login with a
-// configuration of its own (a changed model, a header), and only for those the shared layer is used.
+// request, send that request with pi-ai's OpenAI provider, keep nothing. A login whose settings were changed also needs
+// its model's revision, which only an internal lookup of Roam's tells: see roam-internal.ts, a workaround.
 import { type Context, PluginError, until, type WorkspaceId, withTicks } from "@earendil-works/pi-roam/v1";
-import type { ModelProvider, RequestAuth } from "@earendil-works/pi-roam/v1/providers";
+import type { ModelId, ModelProvider, RequestAuth } from "@earendil-works/pi-roam/v1/providers";
 import { SessionModels } from "@earendil-works/pi-roam/v1/providers";
 import {
 	type Api,
@@ -21,6 +21,7 @@ import type { InterfaceHeld } from "@earendil-works/pi-roam/v1/worker/harness";
 import type { Provider } from "./contract.ts";
 import { WebkitError } from "./core/domain.ts";
 import { type OpenAIAccess, type OpenAIRequestOptions, pickOpenAIModel } from "./core/openai.ts";
+import { definitionNow } from "./roam-internal.ts";
 
 export type Login = InterfaceHeld<typeof ModelProvider>;
 
@@ -57,6 +58,8 @@ export function openaiSession(
 ): OpenAISession {
 	let definition: Promise<Model<Api>> | undefined;
 	let usage: Usage | undefined;
+	/** This Roam didn't tell what authorizing takes: the batch's later queries don't wait to hear it again. */
+	let untold = false;
 	return {
 		get usage() {
 			return usage;
@@ -67,10 +70,11 @@ export function openaiSession(
 			const model = await definition;
 			if ((await chosen())?.thing !== login.thing)
 				throw new WebkitError("config", "The web search setting or its OpenAI login changed during this search.");
-			const auth = await authorize(login, context);
-			const answer = await (auth === "configured"
+			const ready = untold ? undefined : await authorize(login, model, workspace, context);
+			untold ||= ready === undefined;
+			const answer = await (ready === undefined
 				? sendThroughSession(login, sessionModels, request, options)
-				: send(model, auth, request, options));
+				: send(ready.model, ready.auth, request, options));
 			usage = usage === undefined ? answer.usage : sum(usage, answer.usage);
 			return answer;
 		},
@@ -98,8 +102,8 @@ async function send(model: Model<Api>, { auth, env }: RequestAuth, request: Requ
 }
 
 /**
- * Sends one request of a login that has a configuration. Roam authorizes those only for a model as it is configured
- * now, which its shared model layer knows for the models this session has used, and no contract tells a plugin.
+ * Sends one request of a login with a configuration when Roam's internal lookup is gone: through its shared model layer,
+ * which has what authorizing takes, but only for models this session has used.
  */
 async function sendThroughSession(
 	login: Login,
@@ -113,8 +117,9 @@ async function sendThroughSession(
 	if (model === undefined)
 		throw new WebkitError(
 			"config",
-			"This OpenAI provider has a custom configuration, so web search can only use a model this session has used. " +
-				"Switch the session to one of its GPT models once, or sign in to a second OpenAI provider without a configuration.",
+			"This OpenAI provider's settings were changed, and this version of Roam doesn't let Webkit look up what it needs " +
+				"for that. Until Webkit is updated, web search can only use a model this session has used. " +
+				"Switch the session to one of its GPT models once, or sign in to a second OpenAI provider and leave its settings alone.",
 		);
 	checkOfficial(model.api, model.baseUrl);
 	return sessionModels.complete(model, request, options);
@@ -143,16 +148,28 @@ function searchModel(login: Login, workspace: WorkspaceId, context: Context): Pr
 	}, context);
 }
 
-/** One request's credential, refreshed by Roam's server when it expired. A login with a configuration gives none here. */
-async function authorize(login: Login, context: Context): Promise<RequestAuth | "configured"> {
+/**
+ * One request's credential, refreshed by Roam's server when it expired, with the model it is for. Undefined for a login
+ * with a configuration when this Roam doesn't tell what authorizing it takes (roam-internal.ts).
+ */
+async function authorize(
+	login: Login,
+	model: Model<Api>,
+	workspace: WorkspaceId,
+	context: Context,
+): Promise<{ model: Model<Api>; auth: RequestAuth } | undefined> {
 	const use = withTicks(login.ref, "use");
 	if (use === undefined) throw new WebkitError("authentication", "Agents here may no longer use this OpenAI login.");
 	try {
-		return await use.authorize({}, context);
+		return { model, auth: await use.authorize({}, context) };
 	} catch (error) {
-		if (error instanceof PluginError && error.code === "pi.providers.needs-model") return "configured";
-		throw error;
+		if (!(error instanceof PluginError) || error.code !== "pi.providers.needs-model") throw error;
 	}
+	// The model came from this login's own list, whose ids are its models'.
+	const id = model.id as ModelId;
+	const now = await definitionNow(login.thing, id, workspace, context);
+	if (now === undefined) return undefined;
+	return { model: now.definition, auth: await use.authorize({ model: id, revision: now.revision }, context) };
 }
 
 /** `value`, which is JSON, without any of `secrets`: a server or a transport may echo what it was sent. */
