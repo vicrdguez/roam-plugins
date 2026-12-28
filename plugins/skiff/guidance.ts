@@ -1,5 +1,5 @@
 // Principles and guides from vicrdguez/tau's Skiff (e2de256), in part from pstack.
-// See LICENSE-tau and LICENSE-pstack. The module guidance also draws on Matt Pocock's Codebase Design.
+// See LICENSE and LICENSE-pstack. The module guidance also draws on Matt Pocock's Codebase Design.
 export const principles = `# Engineering principles
 
 These are the owner's values. Use them to choose between competing designs. When two conflict, say which one you favored and what it cost.

@@ -75,4 +75,4 @@ Start changes with [how the agreement could fail](test/failures.md). Tests don't
 
 ## License and origins
 
-Skiff is under the [MIT license](LICENSE). Adapted from [Víctor R. Rodríguez's Skiff in Tau, e2de256](https://github.com/vicrdguez/tau/tree/e2de256787f2b0cd4f05da740c78b987a62c8540/extensions/skiff) ([MIT notice](LICENSE-tau)). Parts of the principles and guides derive from [pstack](https://github.com/backnotprop/pstack) ([MIT notice](LICENSE-pstack)). The module guidance also draws on Matt Pocock's [Codebase Design](https://github.com/mattpocock/skills/blob/main/skills/engineering/codebase-design/SKILL.md).
+Skiff is under the [MIT license](LICENSE). Adapted from [Víctor R. Rodríguez's Skiff in Tau, e2de256](https://github.com/vicrdguez/tau/tree/e2de256787f2b0cd4f05da740c78b987a62c8540/extensions/skiff), under the same license. Parts of the principles and guides are copied or adapted from [pstack](https://github.com/backnotprop/pstack), © Lauren Tan, under [its MIT license](LICENSE-pstack). The module guidance also draws on Matt Pocock's [Codebase Design](https://github.com/mattpocock/skills/blob/main/skills/engineering/codebase-design/SKILL.md).
