@@ -3,7 +3,7 @@
 	"name": "skiff",
 	"version": "0.2.0",
 	"title": "Skiff",
-	"description": "One engineer owns your objective. Review complete proposals in your Inbox, return them for revision or close the work. Off until enabled for a place.",
+	"description": "One engineer owns your objective. Review plans in your Inbox, start implementation on approval or request changes. Off until enabled for a place.",
 	"icon": "description",
-	"requires": ["pi.harness", "pi.sessions", "pi.things"]
+	"requires": ["pi.harness", "pi.providers", "pi.sessions", "pi.things"]
 }

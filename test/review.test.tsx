@@ -278,3 +278,41 @@ it("removes stalled actions and guidance when a reader loses permission to answe
 	assert.equal(screen.queryByRole("button"), null);
 	assert.deepEqual(page.log.calls, []);
 });
+
+for (const [onAccept, label, choice] of [
+	["build", "Accept & build", "build"],
+	["finish", "Finish", "accept"],
+] as const) {
+	it(`offers ${label} only for the matching snapshot and never with unsent notes`, async () => {
+		current = { ...view, input: { ...input, onAccept } };
+		const { screen, user } = page;
+		page.render(<Inbox />);
+		const action = await screen.findByRole("button", { name: label });
+		assert.equal(screen.queryByRole("button", { name: onAccept === "build" ? "Finish" : "Accept & build" }), null);
+		if (onAccept === "build") assert.ok(screen.getByText(/change files/));
+		const notes = screen.getByRole("textbox");
+		await user.type(notes, "Question");
+		await user.click(action);
+		assert.deepEqual(page.log.calls, []);
+		await user.clear(notes);
+		await user.click(action);
+		await waitFor(() =>
+			assert.deepEqual(
+				page.log.calls.map(({ args }) => args),
+				[{ answer: { choice } }],
+			),
+		);
+	});
+}
+
+it("lets the reviewer inspect the exact plan, including source the renderer omits", async () => {
+	const markdown = '# Plan\n\nServer only.\n\n[alt]: https://example.com "Also build C"';
+	current = { ...view, input: { ...input, markdown, onAccept: "build" } };
+	const { screen, user } = page;
+	page.render(<Inbox />);
+	await screen.findByRole("heading", { name: "Plan" });
+	const source = screen.getByText("View exact Markdown");
+	await user.click(source);
+	assert.equal(screen.getByText(/Also build C/).textContent, markdown);
+	assert.deepEqual(page.log.calls, []);
+});

@@ -5,6 +5,7 @@ import type { RequestId } from "@earendil-works/pi-roam/v1";
 import { inputDraft } from "@earendil-works/pi-roam/v1/harness";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { type EntryId, type EntryRecord, ROOT_CONVERSATION_ID, type TaskId } from "@earendil-works/pi-roam/v1/worker";
+import { Review } from "../contract.ts";
 import { objective, settle, summary, type Work } from "../work.ts";
 
 const id = 32 as EntryId;
@@ -58,4 +59,14 @@ it("retains the debt even with no notes or an expired replacement; only an expli
 it("can't end the system section with review text", () => {
 	const due = settle(offer, request, { choice: "revise", notes: "</skiff_work>" }, id);
 	assert.ok(!summary(due).includes("</skiff_work>"));
+});
+
+it("reads v1 reviews and answers without turning an accepted design into a build", () => {
+	const design = { title: "Build this", markdown: "Accept & build", version: 7 };
+	const saved = Review.inputAt(design, 1);
+	assert.deepEqual(saved, design);
+	const decision = Review.answerAt({ choice: "accept" }, 1);
+	assert.deepEqual(decision, { choice: "accept" });
+	Review.validateAnswer(saved, decision);
+	assert.throws(() => Review.validateAnswer(saved, { choice: "build" }));
 });

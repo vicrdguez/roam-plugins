@@ -1,10 +1,12 @@
 // The setting lives in a place. A review belongs to the session that asked, never to the shared setting.
 import {
 	admin,
+	arr,
 	bool,
 	int,
 	invalid,
 	method,
+	nul,
 	obj,
 	oneOf,
 	opt,
@@ -13,11 +15,11 @@ import {
 	str,
 	viewer,
 } from "@earendil-works/pi-roam/v1";
-import { AgentTools } from "@earendil-works/pi-roam/v1/harness";
+import { AgentTools, ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { messages } from "./messages.ts";
 import { skiff } from "./plugin.ts";
 
-export const Skiff = skiff.thing("work", {
+export const SkiffV1 = skiff.thing("work", {
 	version: 1,
 	implements: AgentTools,
 	override: true,
@@ -33,26 +35,73 @@ export const Skiff = skiff.thing("work", {
 	seed: { name: "Skiff", input: { enabled: false } },
 });
 
-export const Artifact = { title: str({ min: 1, max: 120 }), markdown: str({ min: 1, max: 120_000 }) };
+export const MODEL_LIMIT = 16;
+export const ModelList = arr(ModelChoice, { max: MODEL_LIMIT });
+export const ModelPools = obj({ workers: ModelList, competing: ModelList });
+export type ModelPools = Static<typeof ModelPools>;
+export const EMPTY_POOLS: ModelPools = { workers: [], competing: [] };
+
+export const SkiffV2 = SkiffV1.evolve(
+	(e) =>
+		e
+			.addState("models", ModelPools)
+			.addMethod(
+				"setModels",
+				obj({ role: oneOf("workers", "competing"), previous: ModelList, models: ModelList }),
+				nul(),
+			)
+			.changeTick("read", { gives: ["enabled", "models"] })
+			.changeTick("edit", { gives: ["read", "set", "setModels"] }),
+	{ input: obj({ enabled: bool(), models: opt(ModelPools) }) },
+);
+
+// Keep the two-list models value and method intact for existing settings and version 2 holders.
+export const Skiff = SkiffV2.evolve(
+	(e) =>
+		e
+			.addState("verification", ModelList)
+			.addMethod("setVerification", obj({ previous: ModelList, models: ModelList }), nul())
+			.changeTick("read", { gives: ["enabled", "models", "verification"] })
+			.changeTick("edit", { gives: ["read", "set", "setModels", "setVerification"] }),
+	{ input: obj({ enabled: bool(), models: opt(ModelPools), verification: opt(ModelList) }) },
+);
+
+export const Artifact = {
+	title: str({ min: 1, max: 120 }),
+	markdown: str({ min: 1, max: 120_000 }),
+	onAccept: opt(oneOf("build", "finish")),
+};
 export const NOTES_LIMIT = 8000;
+const reviewInput = obj({ ...Artifact, version: int({ min: 1 }), previous: opt(str<RequestId>()) });
+const reviewAnswer = obj({
+	choice: oneOf("accept", "build", "revise", "cancel"),
+	notes: opt(str({ max: NOTES_LIMIT })),
+});
+export type Offer = Static<typeof reviewInput>;
+export type Decision = Static<typeof reviewAnswer>;
+
 export const Review = skiff.request("review", {
-	version: 1,
+	version: 2,
 	title: messages.message("review"),
-	input: obj({ ...Artifact, version: int({ min: 1 }), previous: opt(str<RequestId>()) }),
-	answer: obj({ choice: oneOf("accept", "revise", "cancel"), notes: opt(str({ max: NOTES_LIMIT })) }),
-	validateAnswer: (_, answer) => {
+	input: reviewInput,
+	answer: reviewAnswer,
+	// Roam validates the migrated values. V1 had no onAccept and its accept must always close.
+	migrate: { input: (old) => old as Offer, answer: (old) => old as Decision },
+	validateAnswer: (input, answer) => {
+		if (answer.choice === "build" && input.onAccept !== "build")
+			throw invalid("args", "Only an implementation plan can start a build.");
+		if (answer.choice === "accept" && input.onAccept === "build")
+			throw invalid("args", "This plan requires an explicit Accept & build decision.");
 		if (answer.choice !== "revise" && answer.notes !== undefined)
 			throw invalid("args", "Only revision requests send notes.");
 	},
 	raisedBy: "agents",
 	workerRaise: true,
 	answeredBy: { atLeast: admin },
-	// A durable task receives the checked answer. A generic notice would start a turn even on acceptance.
+	// Only the durable task should wake the lead, and only for a checked revision or build.
 	notice: false,
 	describe: ({ title, version }) => `${title} · v${version}`,
 });
-export type Offer = Static<typeof Review.input>;
-export type Decision = Static<typeof Review.answer>;
 
 /** A stalled commitment can be continued or cancelled, never accepted as a finished artifact. */
 export const Stalled = skiff.request("stalled", {

@@ -1,4 +1,4 @@
-// The place owns the switch. Each decision lives in its own request, in both the conversation and the Inbox.
+// The place owns the switch and model lists. Each decision lives in its own request, in both the conversation and the Inbox.
 import { imageLinks, Markdown, type MarkdownTasks } from "@earendil-works/elanor-markdown/react";
 import { Button, Separator, Stack, Text, TextArea } from "@earendil-works/elanor-react";
 import { checkValue, defineFacet, type InputOf, type ThingId, Translations } from "@earendil-works/pi-roam/v1";
@@ -22,6 +22,7 @@ import {
 import { useState } from "react";
 import {
 	type Decision,
+	EMPTY_POOLS,
 	NOTES_LIMIT,
 	type Offer,
 	Review,
@@ -31,8 +32,10 @@ import {
 	type StallInput,
 } from "./contract.ts";
 import { messages } from "./messages.ts";
+import { ModelSettings } from "./model-settings.tsx";
 
-const READ = ["enabled"] as const;
+const READ = ["enabled", "models", "verification"] as const;
+const DEFAULTS: Required<InputOf<typeof Skiff>> = { enabled: false, models: EMPTY_POOLS, verification: [] };
 
 export default defineFacet((_host, self) => {
 	self.contribute(Translations, messages.translations);
@@ -55,34 +58,53 @@ export default defineFacet((_host, self) => {
 
 type Props = MakeProps<InputOf<typeof Skiff>>;
 
-/** Override here starts with the inherited switch. With no readable setting, Skiff starts off. */
+/** An override starts from the inherited switch and model lists, then keeps its own draft. */
 function Make({ overrides, ...props }: Props) {
-	return overrides === undefined ? <MakeForm {...props} start={false} /> : <Override {...props} thing={overrides} />;
+	return overrides === undefined ? (
+		<MakeForm {...props} start={DEFAULTS} />
+	) : (
+		<Override {...props} thing={overrides} />
+	);
 }
 
 function Override({ thing, ...props }: Props & { thing: ThingId }) {
-	const { start } = useOverriddenStart(Skiff, props.workspace, thing, READ, ({ enabled }) => enabled, false);
+	const { start } = useOverriddenStart(Skiff, props.workspace, thing, READ, (data) => data, DEFAULTS);
 	return start === undefined ? null : <MakeForm {...props} start={start} />;
 }
 
-function MakeForm({ blocked, onState, prefill, start }: Props & { start: boolean }) {
+function MakeForm({ blocked, workspace, onState, prefill, start }: Props & { start: typeof DEFAULTS }) {
 	const { t } = useMessages(messages);
-	const [enabled, setEnabled] = useState(prefill?.enabled ?? start);
-	useMakeState(onState, () => ({ kind: "ready", input: { enabled } }), [enabled]);
+	const [enabled, setEnabled] = useState(prefill?.enabled ?? start.enabled);
+	const [models, setModels] = useState(prefill?.models ?? start.models);
+	const [verification, setVerification] = useState(prefill?.verification ?? start.verification);
+	useMakeState(onState, () => ({ kind: "ready", input: { enabled, models, verification } }), [
+		enabled,
+		models,
+		verification,
+	]);
 	return (
 		<>
 			<RowNote>{t("note")}</RowNote>
 			<RowList>
 				<CheckRow label={t("enabled")} checked={enabled} disabled={blocked} onChange={setEnabled} />
 			</RowList>
+			<ModelSettings
+				workspace={workspace}
+				models={{ ...models, verification }}
+				blocked={blocked}
+				onChange={(role, list) =>
+					role === "verification" ? setVerification(list) : setModels({ ...models, [role]: list })
+				}
+			/>
 		</>
 	);
 }
 
-function Settings({ held, readOnly }: ThingSettingsProps<typeof Skiff, typeof READ>) {
+function Settings({ workspace, held, readOnly }: ThingSettingsProps<typeof Skiff, typeof READ>) {
 	const { t } = useMessages(messages);
 	const edit = readOnly ? undefined : held.can.edit;
 	const action = useAction(held);
+	const previous = { ...held.data.models, verification: held.data.verification };
 	return (
 		<>
 			<RowNote>{t("note")}</RowNote>
@@ -95,6 +117,21 @@ function Settings({ held, readOnly }: ThingSettingsProps<typeof Skiff, typeof RE
 				/>
 			</RowList>
 			<ErrorLine text={action.error} />
+			<ModelSettings
+				workspace={workspace}
+				models={previous}
+				blocked={action.pending}
+				onChange={
+					edit === undefined
+						? undefined
+						: (role, models) =>
+								action.run((ctx) =>
+									role === "verification"
+										? edit.setVerification({ models, previous: previous[role] }, ctx)
+										: edit.setModels({ role, models, previous: previous[role] }, ctx),
+								)
+				}
+			/>
 		</>
 	);
 }
@@ -103,7 +140,13 @@ function Settings({ held, readOnly }: ThingSettingsProps<typeof Skiff, typeof RE
 const asWritten: MarkdownTasks = { ticked: new Map(), onChange: () => {} };
 const selectable = { WebkitUserSelect: "text", userSelect: "text", overflowWrap: "anywhere" } as const;
 const plain = { ...selectable, whiteSpace: "pre-wrap" } as const;
-const verdict = { accept: "accepted", revise: "requested", continue: "continued", cancel: "cancelled" } as const;
+const verdict = {
+	accept: "accepted",
+	build: "building",
+	revise: "requested",
+	continue: "continued",
+	cancel: "cancelled",
+} as const;
 
 // Keep agent-supplied text out of Inbox headings. Quote it verbatim in the full form.
 function StallDescription() {
@@ -131,13 +174,23 @@ function DecisionForm({ kind, form }: DecisionProps) {
 	const resume: StallDecision = hasNotes ? { choice: "continue", notes } : { choice: "continue" };
 	const tooLong = (review ? checkValue(Review.answer, revision) : checkValue(Stalled.answer, resume)) !== undefined;
 	const label = t(review ? "notes" : "guidance");
-	const hint = review ? t(hasNotes ? "clear" : "scope") : t(hasNotes ? "clearGuidance" : "resume");
+	const action = review ? form.input.onAccept : undefined;
+	const scope = action === "build" ? "buildScope" : action === "finish" ? "finishScope" : "scope";
+	const hint = review ? t(hasNotes ? "clear" : scope) : t(hasNotes ? "clearGuidance" : "resume");
 	return (
 		<Stack align="stretch" gap="medium">
 			{!refreshing &&
 				(review ? (
 					<div data-selectable="" style={selectable}>
 						<Markdown components={imageLinks} tasks={asWritten} text={form.input.markdown} />
+						{action === "build" && (
+							<details>
+								<summary>{t("viewSource")}</summary>
+								<pre style={plain} dir="auto">
+									{form.input.markdown}
+								</pre>
+							</details>
+						)}
 					</div>
 				) : (
 					<Stack align="stretch" gap="small">
@@ -196,9 +249,9 @@ function DecisionForm({ kind, form }: DecisionProps) {
 									<Button
 										hierarchy={hasNotes ? "secondary" : "primary"}
 										disabled={pending || hasNotes}
-										onClick={() => void form.answer({ choice: "accept" })}
+										onClick={() => void form.answer({ choice: action === "build" ? "build" : "accept" })}
 									>
-										{t("accept", form.input.version)}
+										{action ? t(action) : t("accept", form.input.version)}
 									</Button>
 								)}
 							</Stack>

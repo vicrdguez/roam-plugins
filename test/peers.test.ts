@@ -60,7 +60,12 @@ it("keeps a peer's blocker through unrelated steering and a wrong key until the 
 	await send("Reply to the scout and offer the migration.");
 	const resolved = await idle(8, [/blocked/, /blocked/]);
 	assert.match(JSON.stringify(resolved.entries), /Postgres verified/);
-	assert.deepEqual((await pending()).input, { title: "Migration", markdown: "Verified", version: 1 });
+	assert.deepEqual((await pending()).input, {
+		title: "Migration",
+		markdown: "Verified",
+		onAccept: "finish",
+		version: 1,
+	});
 });
 
 it("refuses delivery when a peer report arrives during generation", async (t) => {
@@ -152,5 +157,10 @@ it("archiving a blocked peer withdraws its escalation and restoring it doesn't r
 	});
 	await send("We no longer need the index data; offer the rest.");
 	await idle(4);
-	assert.deepEqual((await pending()).input, { title: "Migration", markdown: "Independent evidence", version: 1 });
+	assert.deepEqual((await pending()).input, {
+		title: "Migration",
+		markdown: "Independent evidence",
+		onAccept: "finish",
+		version: 1,
+	});
 });

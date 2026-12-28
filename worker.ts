@@ -23,6 +23,7 @@ import { commitments } from "./commitments.ts";
 import { Skiff } from "./contract.ts";
 import { guard, paused, recover, stopped, synchronized } from "./guard.ts";
 import { delegate, guides, lead, principles } from "./guidance.ts";
+import { modelGuidance, workerDefaults } from "./models.ts";
 import { abandon, ownBlocker, peerTools, team } from "./peers.ts";
 import { skiff } from "./plugin.ts";
 import { DELIVER, deliver, ReviewTask } from "./review.ts";
@@ -89,18 +90,27 @@ export default defineFacet((host, self) => {
 				)
 					throw forbidden("Skiff is no longer enabled here.");
 			};
+			const defaults = workerDefaults(session, () => {
+				check();
+				return use.models.value.workers;
+			});
 			return {
 				again,
 				description:
 					"Skiff: peer-only blockers. Record a dependency on the lead and explicitly clear it when you can proceed.",
 				tools: [deliver(check, settings), ...peerTools(check, settings)],
-				hooks: [boundary, obligations, stopAtReview],
+				hooks: [boundary, defaults, obligations, stopAtReview],
 				effect: (h, ctx) => recover(session, h, withChordHost(host, ctx)),
 				prompt: [
 					section("skiff_principles", () => principles),
 					section("skiff_guides", () => guides),
 					section("skiff_role", ({ agent }) =>
 						agent.tools.some((tool) => tool.name === DELIVER) ? lead : delegate,
+					),
+					section("skiff_models", ({ agent }) =>
+						agent.tools.some((tool) => tool.name === DELIVER)
+							? modelGuidance(use.models.value, use.verification.value)
+							: undefined,
 					),
 					section("skiff_work", async ({ agent, conversationId }, ctx) => {
 						const h = activeHarness();

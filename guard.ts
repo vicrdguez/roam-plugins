@@ -76,7 +76,7 @@ export async function paused(h: Harness | undefined, id: ConversationId, context
 }
 
 /** Native reports can wake a stopped lead. Never grant them a fresh run of tools. A deliberate new human
- * input (or an authenticated revision) resumes the lead; a stop of the lead leaves its delegates alone. */
+ * input or a checked decision to resume releases the lead; a stop of the lead leaves its delegates alone. */
 export async function stopped(tx: Tx, lead: ConversationId): Promise<boolean> {
 	const stops = await tx.doc(StopsDoc, lead);
 	if (!stops.run) return false;
@@ -96,7 +96,9 @@ export async function stopped(tx: Tx, lead: ConversationId): Promise<boolean> {
 			(author?.kind === "plugin" &&
 				author.plugin === skiff.name &&
 				agreement.work?.state === "open" &&
-				(input.requestId?.startsWith("skiff:revision:") || input.requestId?.startsWith("skiff:continue:")))
+				(input.requestId?.startsWith("skiff:revision:") ||
+					input.requestId?.startsWith("skiff:continue:") ||
+					input.requestId?.startsWith("skiff:build:")))
 		) {
 			agreement.resumed = stops.count;
 			return false;

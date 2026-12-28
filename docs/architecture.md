@@ -4,18 +4,29 @@ Skiff keeps the agreement between a person and one engineer. Roam owns the proje
 
 ## What is durable
 
-`skiff.work` is an inherited setting, seeded off. It stores one boolean, never a project's working history. `worker.ts` contributes tools, hooks and role-specific prompt sections where Use and the live switch allow them. The tools check again at execution. Committed delivery tasks remain installed independently, as Roam's subagent carriers do.
+`skiff.work` is an inherited setting, seeded off. It stores the enable switch and three optional model lists, never a project’s working history. `worker.ts` contributes tools, hooks and role-specific prompt sections where Use and the live switch allow them. The tools check again at execution. Committed delivery tasks remain installed independently, as Roam's subagent carriers do.
 
 `work.ts` keeps the current agreement on the lead conversation. A fork gets its own agreement; it never owns the parent's work. A direct human input supplies the objective. Roam's `INPUT_ENTRY`, `inputAuthor` and `saidParts` separate the person's words from a widget action, chat digest, mention expansion, subagent report or plugin message. The prompt keeps a bounded excerpt and entry address; the transcript is the full record. First enablement in an old conversation starts with the current run.
 
 ```text
-person's instruction → open ── deliver ──→ offered ── accept/cancel ──→ closed
+person's instruction → open ── deliver ──→ offered ── finish/cancel ──→ closed
                          ↑                     │                         │
-                         └── revision owed ────┘                         │
-                         └──────────── next human instruction ──────────┘
+                         ├── revision owed ────┤                         │
+                         ├── approved plan ────┘                         │
+                         └──────────── next human instruction ────────────┘
 ```
 
+A checked **Accept & build** continues open work. It keeps the original objective and approved request/version, clears any plan revision and continues numbering. The exact approved text travels in the Skiff input. The approved plan remains identifiable when the result needs revision. A model choosing `onAccept` only proposes the action. It cannot start work by naming the action in Markdown.
+
 An escalation is a question about open work, not a new work state. Continue returns the problem and the Admin's guidance without discharging anything. Cancel closes the objective. No decision expands the engineer's authority.
+
+## Model preferences for delegation
+
+Roam owns model access and execution. Skiff stores only `ModelChoice` values: provider ID, model ID and thinking level. Version 2 of `skiff.work` added a value for worker and competing lists. Version 3 adds a separate `verification` value and `setVerification` method, rather than changing the stored v2 schema. Existing settings read an empty verification pool. Version 1 and 2 callers can still change their own fields without erasing newer choices. An Admin edits one list at a time. The server checks the previous order in the write transaction to reject stale edits, but accepts repeats of the same change.
+
+The lead sees nonempty lists as data in `skiff_models`. It chooses an explicit `model` for competing designs or prototypes and, separately, for fresh verification when configured. An empty verification pool means ordinary worker selection. If configured choices are unavailable, guidance calls for disclosing the review gap. Independent verification is an engineering responsibility, not an inferred state or a second human approval. Skiff doesn’t infer intent from a task description. For a native `spawn` with `model` omitted or null, `models.ts` fills in the first offered worker choice before Roam records the call. No worker list means no change. The worker’s local model cache only covers models already in use; the session’s `SessionModels` catalog also covers models never loaded. An exhausted list or unreadable catalog blocks the spawn. Roam checks the choice again at registration.
+
+A catalog listing isn’t a guarantee a provider will answer. After selection, failure goes to the lead through Roam’s normal report; the lead can use `update` and `send` to continue a retained peer. Retrying a whole assignment automatically could repeat effects. There is no new scheduler, provider retry loop or override of the lead’s own model.
 
 ## Peers own their blockers
 
@@ -29,7 +40,7 @@ Use native async reports and transcript entry references for collaboration. For 
 
 ## One reminder, then a person
 
-`commitments.ts` considers a revision or an unresolved blocker when the lead voluntarily finishes, not when a person presses Stop. Outstanding work that will wake the lead, a pending input, an open request in this conversation, a stopped lead or an existing escalation suppresses a reminder. A person in the current run can get a plain answer instead of a revision reminder. A blocked peer still needs help.
+`commitments.ts` considers a revision or an unresolved blocker when the lead voluntarily finishes, not when a person presses Stop. Outstanding work that will wake the lead, a pending input, a relevant open request in this conversation, a stopped lead or an existing escalation suppresses a reminder. For a revision, record the local transcript boundary when accepting the revision request, before admitting its continuation. Only open requests placed after that boundary count. The lead's last prompt is too early: an old question's card can land after that prompt. This measures timing, not semantic relevance. Peer-only debts and older stored revisions without a boundary retain the objective-wide check. A person in the current run can get a plain answer instead of a revision reminder. A blocked peer still needs help.
 
 The reminder names the outstanding keys. Only the exact continuation placed by Durable in this run counts; a proposed continuation can be dropped when other input wins. An unchanged second miss rechecks the facts and reserves one Admin request. Progress invalidates an obsolete question and signals its durable task to withdraw it. A direct human message intervening in an escalation asks the server to withdraw it: if a reviewer already answered, the server returns that outcome instead. An ordinary Roam Question could involve Participants; it cannot substitute for this Admin decision.
 
@@ -39,7 +50,9 @@ The reminder names the outstanding keys. Only the exact continuation placed by D
 
 1. Reserve the item and create the task in one commit. A repeated tool call reads its receipt. The server call happens outside the commit.
 2. Raise the request under the task's stable invocation. Roam stores the card; an early settlement waits for its signal key. There is no timer while waiting for the person.
-3. Match the task and request against the agreement before applying the checked answer. Admission of any continuation, the state change and completion of the task are one local commit. Revision returns the exact artifact and notes; Continue supplies guidance. Accept and Cancel do not start a generation. Expiry, decline or withdrawal grants nothing. Progress that overtakes a remote raise withdraws the obsolete receipt instead of letting it decide later work.
+3. Match the task and request against the agreement before applying the checked answer. Admission of any continuation, the state change and completion of the task are one local commit. Revision returns the exact artifact and notes; Continue supplies guidance. Only an explicit `build` verdict on a `build` offer sends the exact plan to the same lead, with a submission ID keyed by the request. Finish and Cancel do not start a generation. Expiry, decline or withdrawal grants nothing. Progress that overtakes a remote raise withdraws the obsolete receipt instead of letting it decide later work.
+
+Review schema v2 adds `onAccept` and a distinct `build` answer. The server and the durable task both check this pairing. Old cards lack `onAccept` and preserve their close-only `accept`; new calls default to `finish`, which also uses the close-only answer. An old client cannot authorize a build with its old button. The one-time handoff does not guarantee successful implementation or repeat a stopped command.
 
 **The close boundary is what the lead saw, not the transcript tail at settlement.** After a cold start, the server can acknowledge Cancel and place a new instruction before the session worker receives Cancel. `guard.ts` checks an outstanding request before the lead prepares its next prompt. If the server has already settled it, the worker waits outside the transaction for the local delivery, not for the person. This is bounded to five seconds. On timeout the lead is told not to act and the observed entry boundary stays put. Subsequent input retries the check. The worker never fabricates a verdict from a status or compares clocks.
 

@@ -45,7 +45,7 @@ export async function sessionTest(
 	const person = await owner(server, context);
 	const by = { kind: "person", person: person.person } as const;
 	const pi = await server.host.root(async (ctx) => (await ctx.get(Things, {})).pi({}, ctx), context);
-	const project = await server.host.root(async (ctx) => {
+	const { project, setting } = await server.host.root(async (ctx) => {
 		const things = await ctx.get(Things, {});
 		const { workspace } = await makeWorkspace(
 			things,
@@ -53,8 +53,8 @@ export async function sessionTest(
 			{ workspace: pi, name: "Test project", input: { folder: ids.folder(plugin) }, by },
 			ctx,
 		);
-		await makeThing(things, Skiff, { workspace, name: "Skiff", input: { enabled: true }, by }, ctx);
-		return workspace;
+		const { thing } = await makeThing(things, Skiff, { workspace, name: "Skiff", input: { enabled: true }, by }, ctx);
+		return { project: workspace, setting: { workspace, thing } };
 	}, context);
 	const steps =
 		typeof script === "function"
@@ -119,7 +119,7 @@ export async function sessionTest(
 			return view;
 		});
 	}
-	async function pending(type: string = Review.name) {
+	async function pending(type: string = Review.name, expected = 1) {
 		return client(async (ctx) => {
 			const inbox = await ctx.get(RequestInbox, {});
 			const watching = await inbox.revision.watch(ctx);
@@ -127,10 +127,11 @@ export async function sessionTest(
 				for (;;) {
 					const revision = inbox.revision.value;
 					const { rows } = await inbox.actionablePage({ limit: 10 }, ctx);
-					if (rows[0]) {
-						assert.equal(rows.length, 1);
-						assert.equal(rows[0].type, type);
-						return rows[0];
+					if (rows.length >= expected) {
+						assert.equal(rows.length, expected);
+						const row = rows.find((item) => item.type === type);
+						assert.ok(row, `Missing ${type} in ${rows.map((item) => item.type).join(", ")}`);
+						return row;
 					}
 					await until(inbox.revision, (next) => next !== revision, within("the review", ctx));
 				}
@@ -150,6 +151,8 @@ export async function sessionTest(
 	return {
 		session,
 		project,
+		setting,
+		provider,
 		client,
 		send,
 		idle,

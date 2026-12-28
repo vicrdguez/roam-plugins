@@ -38,6 +38,7 @@ async function outstanding(tx: Tx, lead: ConversationId, settings: Settings) {
 		keys,
 		first,
 		objective: work.objective.entry,
+		questionsAfter: typeof work.revision === "object" ? work.revision.after : work.objective.entry,
 		peer: waiting.length > 0,
 		problem: lines.join("\n").slice(0, 4000),
 	};
@@ -75,6 +76,7 @@ async function response(api: HookApi, debt: Debt, session: SessionId, ctx: Conte
 		for (const entry of page.items) {
 			const data = entry.data;
 			if (
+				entry.id > debt.questionsAfter &&
 				entry.kind === "pi.things.request" &&
 				data &&
 				typeof data === "object" &&

@@ -4,9 +4,10 @@
 - A simple question opens a request or costs another turn. A delegate gets a lead's authority, or its report becomes a new objective.
 - A context change loses the objective or revision. A fork or a message sent before closing becomes the next objective.
 - The person reviews mutable text. Another delivery changes it, or a replay creates a second card. An empty artifact reaches the Inbox.
-- A non-owner, agent or stale response accepts the offer. Acceptance or cancellation starts paid work. An expired or withdrawn request counts as acceptance.
+- A non-Admin, agent or stale response accepts the offer. A report, old card, cancellation, expiry or withdrawal starts paid work. A client can substitute Build for Finish or silently turn a revision into approval.
+- An approved implementation plan closes the objective, wakes a lead without tools, loses the approved text or starts twice. A result review starts another build, or the next revision still owes the plan.
 - The answer arrives before the worker waits, or after a restart. Notes and reviewed text are lost, sent twice, or reach another lead. A stopped run discards the only copy.
-- A revision ends with a plain reply. A reminder spins, or an outstanding question gets answered as if it were a review.
+- A revision ends with a plain reply. An old question silences the revision, a question raised for it fails to suppress the reminder, or a reminder spins.
 - A settlement is recorded on the server but never reaches the session. A failed raise strands a pending offer.
 - The review form drops a draft on refresh or sends notes under the wrong choice. A reader can accidentally approve without seeing the offer.
 - A cold session admits the next instruction after an Admin accepts or cancels, but before the previous verdict arrives. The worker accidentally includes that instruction in the closed objective. Conversely, a direction the lead saw during review reopens it afterwards.
@@ -15,3 +16,6 @@
 - A delegate report is already steering the lead, but the lead publishes without reading it. A follow-up that needs the turn to end instead prevents all progress.
 - A missed commitment silently disappears after the reminder, or an ignored reminder results in repeated decisions. A manual Stop, pending input, active delegate or outstanding question prompts an inappropriate escalation.
 - A non-Admin can settle a stalled commitment. Progress leaves an obsolete escalation in the Inbox, or a stale decision restarts or cancels unrelated work.
+- An upgrade resets the switch. Editing one model list overwrites another edit, or a non-Admin changes the models. An override loses the inherited lists.
+- Adding verification choices resets old worker or competing choices, changes ordinary worker routing, or leaves stale reviewer preferences in the prompt. An unavailable verifier silently becomes a different model.
+- A delegated worker silently uses the lead model, skips an available primary, or falls back outside its list. Choosing a model for a competing design is overridden by the worker default. A provider failure repeats work already done.
